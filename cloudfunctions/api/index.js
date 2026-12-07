@@ -3,6 +3,7 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const { createRepository } = require('./lib/repository')
 const { createService } = require('./lib/service')
 const { createModeration } = require('./lib/moderation')
+const blindWalk = require('./blind-walk')
 const repo = createRepository(cloud.database())
 const files = {
   async urls(fileIds) {
@@ -25,6 +26,10 @@ const service = createService({ repo, files, moderation: createModeration(cloud)
 exports.main = async event => {
   try {
     if (!event || typeof event.action !== 'string') return { ok: false, code: 'INVALID', message: '请求格式无效' }
+    if (event.action === 'walk.plan') {
+      if (!cloud.getWXContext().OPENID) return { ok: false, code: 'AUTH', message: '暂时无法确认微信身份' }
+      return { ok: true, data: await blindWalk.plan(event.input || {}) }
+    }
     return { ok: true, data: await service.execute(event.action, event.input || {}, cloud.getWXContext().OPENID) }
   } catch (error) {
     if (!error.code) console.error('api', event?.action, error)

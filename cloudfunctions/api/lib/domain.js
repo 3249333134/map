@@ -20,7 +20,7 @@ function presenceInput(input) {
   return { ...point, mode, movementMode, shout }
 }
 function contentInput(input, now) {
-  const kind = input.kind === 'activity' ? 'activity' : 'post'
+  const kind = input.kind === 'activity' ? 'activity' : input.kind === 'footprint' ? 'footprint' : 'post'
   const title = text(input.title, 40, kind === 'activity')
   const body = text(input.text, 2000, true)
   const point = location(input)
@@ -33,6 +33,19 @@ function contentInput(input, now) {
     requireThat(Number.isInteger(input.capacity) && input.capacity >= 1 && input.capacity <= 100, 'INVALID', '报名人数上限为 1–100 人')
     Object.assign(result, { startAt: input.startAt, endAt: input.endAt, capacity: input.capacity })
   }
+  if (kind === 'footprint') Object.assign(result, { checkpoints: footprintStops(input, point) })
   return result
+}
+function footprintStops(input, point) {
+  const list = Array.isArray(input.checkpoints) ? input.checkpoints : []
+  requireThat(list.length <= 6, 'INVALID', '最多添加六个打卡点')
+  const stops = list.map(item => {
+    const stop = location({ latitude: item?.latitude, longitude: item?.longitude, place: item?.name })
+    return { name: stop.place, latitude: stop.latitude, longitude: stop.longitude, text: text(item?.text, 60) }
+  })
+  if (!stops.length || stops[0].latitude !== point.latitude || stops[0].longitude !== point.longitude) {
+    stops.unshift({ name: point.place, latitude: point.latitude, longitude: point.longitude, text: '' })
+  }
+  return stops.slice(0, 6)
 }
 module.exports = { idFor, BusinessError, requireThat, text, location, presenceInput, contentInput }

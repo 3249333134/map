@@ -1,19 +1,52 @@
 <view class="detail {{busy ? 'detail-busy' : ''}}">
+  <scroll-view wx:if="{{item.kind === 'footprint' && footprint}}" class="stops-bar" scroll-x enhanced show-scrollbar="{{false}}">
+    <view class="stops-track">
+      <button class="stop-chip {{activeStopIndex === -1 ? 'on' : ''}}" data-index="{{-1}}" bindtap="tapStop">总览</button>
+      <button wx:for="{{footprint.stops}}" wx:key="name" class="stop-chip {{activeStopIndex === index ? 'on' : ''}}" data-index="{{index}}" bindtap="tapStop">{{index + 1}} {{item.name}}</button>
+    </view>
+  </scroll-view>
+
   <view wx:if="{{item.status && item.status !== 'published'}}" class="notice">{{item.statusText}} {{item.moderationError}}<button class="notice-retry" wx:if="{{item.mine && item.status === 'review_error'}}" data-action="content.reviewRetry" bindtap="action" disabled="{{busy}}">重试审核</button></view>
 
-  <view class="detail-head">
-    <view class="chips">
-      <text class="chip kind">{{item.kind === 'activity' ? '活动' : '动态'}}</text>
-      <text class="chip">{{item.category}}</text>
-      <text wx:if="{{item.mine}}" class="chip mine">我的</text>
+  <block wx:if="{{activeStopIndex >= 0 && activeStop}}">
+    <view class="detail-head">
+      <view class="chips">
+        <text class="chip kind">足迹</text>
+        <text class="chip">{{item.category}}</text>
+        <text wx:if="{{item.mine}}" class="chip mine">我的</text>
+      </view>
+      <view class="title">{{activeStop.name}}</view>
+      <view class="meta">第 {{activeStopIndex + 1}} 个打卡点 · 距起点 {{activeStop.distanceText}}</view>
     </view>
-    <view class="title">{{item.title}}</view>
-    <view class="meta">{{item.author.nickname || '地图朋友'}} · {{item.place}}</view>
-  </view>
+    <view wx:if="{{activeStop.text}}" class="body">{{activeStop.text}}</view>
+    <view wx:else class="body stop-empty">这个点还没有介绍</view>
+    <view wx:if="{{activeStop.image}}" class="stop-photo"><image class="stop-photo-image" src="{{activeStop.image}}" mode="aspectFill" data-url="{{activeStop.image}}" bindtap="previewStop" /></view>
+    <view class="stop-total">共 {{footprint.stops.length}} 个打卡点 · {{footprint.distanceText}}</view>
+    <button class="stop-back" bindtap="backToOverview">返回总览</button>
+  </block>
+  <block wx:else>
+    <view class="detail-head">
+      <view class="chips">
+        <text class="chip kind">{{item.kind === 'activity' ? '活动' : item.kind === 'footprint' ? '足迹' : '动态'}}</text>
+        <text class="chip">{{item.category}}</text>
+        <text wx:if="{{item.mine}}" class="chip mine">我的</text>
+      </view>
+      <view class="title">{{item.title}}</view>
+      <view class="meta">{{item.author.nickname || '地图朋友'}} · {{item.place}}</view>
+    </view>
 
-  <view class="body">{{item.text}}</view>
+    <view class="body">{{item.text}}</view>
 
-  <view wx:if="{{item.images.length}}" class="pictures"><image class="detail-image" wx:for="{{item.images}}" wx:key="*this" src="{{item}}" data-url="{{item}}" mode="aspectFill" bindtap="preview" /></view>
+    <view wx:if="{{item.imageNotice}}" class="meta">{{item.imageNotice}}</view>
+    <view wx:if="{{item.images.length}}" class="pictures"><image class="detail-image" wx:for="{{item.images}}" wx:key="*this" src="{{item}}" data-url="{{item}}" mode="aspectFill" bindtap="preview" /></view>
+
+    <view wx:if="{{item.kind === 'footprint' && footprint}}" class="footprint">
+      <view class="footprint-head"><text class="footprint-title">足迹路线</text><text class="footprint-stat">{{footprint.stops.length}} 个打卡点 · {{footprint.distanceText}}</text></view>
+      <view class="footprint-stops">
+        <view wx:for="{{footprint.stops}}" wx:for-item="stop" wx:key="name" class="footprint-stop"><text class="footprint-index">{{index + 1}}</text><text class="footprint-name">{{stop.name}}</text></view>
+      </view>
+    </view>
+  </block>
 
   <view wx:if="{{item.kind === 'activity'}}" class="activity-card">
     <view class="activity-title">活动信息</view>
@@ -30,7 +63,7 @@
     <button class="action-chip" open-type="share">分享</button>
   </view>
 
-  <button wx:if="{{item.mine && item.kind === 'post'}}" class="owner" data-action="content.remove" bindtap="action" disabled="{{busy}}">删除我的动态</button>
+  <button wx:if="{{item.mine && item.kind !== 'activity'}}" class="owner" data-action="content.remove" bindtap="action" disabled="{{busy}}">{{item.kind === 'footprint' ? '删除我的足迹' : '删除我的动态'}}</button>
   <button wx:if="{{item.mine && item.kind === 'activity' && !item.cancelled}}" class="owner" data-action="activity.cancel" bindtap="action" disabled="{{busy}}">取消活动</button>
   <button wx:if="{{item.mine && item.status === 'rejected'}}" class="owner" bindtap="republish">修改后重新发布</button>
 

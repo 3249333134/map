@@ -1,5 +1,6 @@
 const config = require('../config/cloud')
 const { navigate } = require('./navigation')
+const route = require('./route')
 const demo = require('./demo-store')
 function error(code, message) { return Object.assign(new Error(message), { code }) }
 async function request(action, input = {}) {
@@ -21,7 +22,46 @@ async function ensureProfile() {
   throw error('PROFILE', profile?.blocked ? '账号暂不能操作' : '请先设置昵称')
 }
 function requestId() { return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}` }
-function decorate(item) {
-  return { ...item, statusText: ({ pending: '审核中', review: '待复核', review_error: '审核服务异常，可重试', rejected: '未通过审核', deleted: '已删除', published: '已公开' })[item.status] || '', timeText: item.startAt ? `${new Date(item.startAt).toLocaleString()} — ${new Date(item.endAt).toLocaleString()}` : '', activityClosed: !!item.cancelled || item.startAt <= Date.now() || item.joinedCount >= item.capacity }
+const AVATAR_FALLBACKS = ['mika', 'sora', 'rin', 'luna', 'yuki', 'kira']
+function authorAvatar(author) {
+  if (author?.avatarUrl) return author.avatarUrl
+  const seed = String(author?.id || author?.nickname || '')
+  let hash = 0
+  for (let index = 0; index < seed.length; index += 1) hash = (hash * 31 + seed.charCodeAt(index)) % 997
+  return `/static/avatars/${AVATAR_FALLBACKS[hash % AVATAR_FALLBACKS.length]}.png`
 }
-module.exports = { request, toast, ensureProfile, requestId, decorate, config }
+function trackMarkers(points) {
+  return points.map((point, index) => ({
+    id: index + 1, latitude: point.latitude, longitude: point.longitude,
+    iconPath: index === 0 ? '/static/map/selected.png' : '/static/map/point.png',
+    width: index === 0 ? 28 : 20, height: index === 0 ? 34 : 24,
+    callout: index === 0 ? { content: '起点', display: 'ALWAYS', color: '#202020', bgColor: '#ffffff', fontSize: 10, padding: 5, borderRadius: 8 } : undefined
+  }))
+}
+function trackOf(item) {
+  if (item?.kind !== 'footprint') return null
+  const stops = (Array.isArray(item.checkpoints) ? item.checkpoints : [])
+    .filter(point => Number.isFinite(point?.latitude) && Number.isFinite(point?.longitude))
+  if (!stops.length) return null
+  const points = stops.map(point => ({ latitude: point.latitude, longitude: point.longitude }))
+  return {
+    points,
+    markers: trackMarkers(points),
+    polyline: points.length > 1 ? [{ points, color: '#3fae6a', width: 4, arrowLine: true }] : []
+  }
+}
+function decorate(item) {
+  return { ...item, track: trackOf(item), authorAvatar: authorAvatar(item.author), statusText: ({ pending: '审核中', review: '待复核', review_error: '审核服务异常，可重试', rejected: '未通过审核', deleted: '已删除', published: '已公开' })[item.status] || '', timeText: item.startAt ? `${new Date(item.startAt).toLocaleString()} — ${new Date(item.endAt).toLocaleString()}` : '', activityClosed: !!item.cancelled || item.startAt <= Date.now() || item.joinedCount >= item.capacity }
+}
+async function withTracks(items) {
+  const list = Array.isArray(items) ? items : []
+  if (!list.some(item => item?.kind === 'footprint' && item.track?.points?.length > 1)) return list
+  return Promise.all(list.map(async item => {
+    if (item?.kind !== 'footprint' || !item.track?.points?.length) return item
+    const { path, stops } = await route.walkingTrack(item.track.points)
+    if (path.length < 2) return item
+    const points = stops.length === item.track.points.length ? stops : item.track.points
+    return { ...item, track: { ...item.track, path, points, markers: trackMarkers(points), polyline: [route.polylineOf(path)] } }
+  }))
+}
+module.exports = { request, toast, ensureProfile, requestId, decorate, withTracks, trackMarkers, config }

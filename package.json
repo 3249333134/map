@@ -14,7 +14,9 @@
     "smoke": "node scripts/runtime-smoke.js"
   },
   "dependencies": {
-    "tdesign-miniprogram": "1.17.0"
+    "forma-3d": "0.4.5",
+    "tdesign-miniprogram": "1.17.0",
+    "three": "0.170.0"
   },
   "devDependencies": {
     "@cloudbase/manager-node": "5.9.4"

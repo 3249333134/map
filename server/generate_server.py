@@ -16,16 +16,265 @@ StyleGAN2(FFHQ) 生成人脸 -> StyleFlow 按 8 个语义属性/光照编辑潜�
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
 import pickle
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ACTION_FRAMES = {
+    'walk': 'left foot forward, passing pose, right foot forward, opposite passing pose',
+    'highFive': 'hand down ready, hand lifting, open palm held up for a high five, hand lowering',
+    'idle': 'neutral standing, gentle inhale, blink, return to neutral',
+    'attack': 'fantasy game attack windup, stylized swing, follow-through, return to ready',
+}
+MAP_FACINGS = ('front', 'back', 'left', 'right')
+
+
+def split_action_sheet(data, grid, map_pitch=None, action=None):
+    from PIL import Image, ImageDraw
+    from avatar_sheet import clean_frame, frame_rectangles, transparent_sheet
+    sheet = Image.open(io.BytesIO(data))
+    width, height = sheet.size
+    if min(width, height) < grid * 64 or abs(width - height) > min(width, height) * 0.05:
+        raise ValueError('动作图集尺寸不正确，请重新生成')
+    sheet = transparent_sheet(sheet)
+    alpha = sheet.getchannel('A').point(lambda value: 255 if value >= 32 else 0)
+    poses = []
+    for index, bounds in enumerate(frame_rectangles(alpha, grid)):
+        group = tuple(ACTION_FRAMES)[index // grid] if action == 'all' else action
+        frame, subject = clean_frame(sheet.crop(bounds), keep_effects=group in ('attack', 'highFive'))
+        left, top, right, bottom = frame.getbbox()
+        center = (subject[0] + subject[2]) / 2
+        poses.append((frame.crop((left, top, right, bottom)), center - left, subject[3] - top))
+    if action == 'model' and min(pose.height for pose, _, _ in poses) < max(pose.height for pose, _, _ in poses) * .7:
+        raise ValueError('四个模型视图的角色高度差异过大，请重新生成')
+    canvas_width, canvas_height = (512, 512) if grid == 1 else (176, 208)
+    max_width, max_height = (448, 464) if grid == 1 else (144, 176)
+    extent_x = max(max(center, pose.width - center) for pose, center, _ in poses)
+    above = max(sole for _, _, sole in poses)
+    below = max(pose.height - sole for pose, _, sole in poses)
+    scale = min(max_width / (2 * extent_x), max_height / (above + below))
+    if not map_pitch:
+        scale = min(1, scale)
+    frames = []
+    for pose, center, sole in poses:
+        pose = pose.resize((max(1, round(pose.width * scale)), max(1, round(pose.height * scale))),
+                           Image.Resampling.NEAREST)
+        canvas = Image.new('RGBA', (canvas_width, canvas_height))
+        bottom_margin = 24 if grid == 1 else 8 if action == 'model' else 6 if map_pitch else 0
+        if map_pitch:
+            ImageDraw.Draw(canvas).ellipse((45, 190, 131, 207), fill=(22, 27, 21, 54))
+        canvas.alpha_composite(pose, (int(canvas_width / 2 - center * scale),
+                                    canvas_height - round(below * scale) - round(sole * scale) - bottom_margin))
+        output = io.BytesIO()
+        canvas.save(output, format='PNG', optimize=True)
+        frames.append(base64.b64encode(output.getvalue()).decode('ascii'))
+    return frames
+
+
+def map_view_reference(frames):
+    from PIL import Image
+    sheet = Image.new('RGBA', (352, 416))
+    for index, frame in enumerate(frames):
+        with Image.open(io.BytesIO(base64.b64decode(frame))) as image:
+            sprite = image.resize((88, 104), Image.Resampling.NEAREST)
+        sheet.alpha_composite(sprite, ((index % 4) * 88, (index // 4) * 104))
+    output = io.BytesIO()
+    sheet.save(output, format='PNG', optimize=True)
+    return 'data:image/png;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
+
+
+def preview_palette(reference, fallback):
+    from PIL import Image, ImageOps
+    for encoded in (reference.partition(',')[2], fallback):
+        if not encoded:
+            continue
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as source:
+                image = ImageOps.exif_transpose(source).convert('RGBA')
+                w, h = image.size
+                image = image.crop((w // 4, h // 8, w - w // 4, h - h // 8))
+                image.thumbnail((48, 48))
+                bins = {}
+                for r, g, b, alpha in image.getdata():
+                    chroma = max(r, g, b) - min(r, g, b)
+                    if alpha < 192 or chroma < 24 or max(r, g, b) < 54:
+                        continue
+                    # Favor visible costume or lighting colors over pale skin and white margins.
+                    key = (r // 40, g // 40, b // 40)
+                    weight = min(90, chroma) * (.4 if r > g > b and r - g < 48 else 1)
+                    count, red, green, blue = bins.get(key, (0, 0, 0, 0))
+                    bins[key] = count + weight, red + r * weight, green + g * weight, blue + b * weight
+                if bins:
+                    weight, *channels = max(bins.values())
+                    return [round(channel / weight) for channel in channels]
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+    return []
+
+
+def reconstruct_voxel_avatar(frames, size=36, surface_source=False, texture_scale=1):
+    """Intersect four orthographic silhouettes into a small colored 3D volume."""
+    from PIL import Image
+    views = []
+    textures = []
+    for frame in frames:
+        with Image.open(io.BytesIO(base64.b64decode(frame))) as image:
+            # Retain each view's own width, and register all faces by their feet and height.
+            rgba = image.convert('RGBA')
+            rgba = rgba.crop(rgba.getchannel('A').getbbox())
+            width = min(size, max(1, round(rgba.width * size / rgba.height)))
+            original = rgba
+            rgba = original.resize((width, size), Image.Resampling.NEAREST)
+            # Register by stance rather than the hair or costume bounding box.
+            ground = rgba.getchannel('A').crop((0, size * 5 // 6, width, size)).getbbox()
+            left = (size - width) // 2 if ground is None else round((size - ground[0] - ground[2]) / 2)
+            left = max(0, min(size - width, left))
+            square = Image.new('RGBA', (size, size))
+            square.alpha_composite(rgba, (left, 0))
+            views.append(square.load())
+            if surface_source and texture_scale > 1:
+                texture_size = size * texture_scale
+                texture = Image.new('RGBA', (texture_size, texture_size))
+                texture.alpha_composite(original.resize((width * texture_scale, texture_size),
+                                        Image.Resampling.LANCZOS), (left * texture_scale, 0))
+                textures.append(texture.load())
+    front, back, left, right = views
+    points = {}
+    last = size - 1
+    for y in range(size):
+        for x in range(size):
+            f, b = front[x, y], back[last - x, y]
+            if min(f[3], b[3]) < 128:
+                continue
+            for z in range(size):
+                l, r = left[last - z, y], right[z, y]
+                if min(l[3], r[3]) >= 128:
+                    points[x, last - y, z] = (f, b, l, r)
+    if len(points) < 160:
+        raise ValueError('多视角图集无法合成完整模型，请重新生成')
+    # Rejoin thin gaps between vertically aligned slices before making the surface.
+    for (x, y, z), colors in list(points.items()):
+        if (x, y + 1, z) not in points and (x, y + 2, z) in points:
+            points[x, y + 1, z] = colors
+    if surface_source:
+        maps = []
+        texture_size = size * texture_scale
+        for view in textures or views:
+            pixels = []
+            for y in range(texture_size):
+                for x in range(texture_size):
+                    r, g, b, alpha = view[x, y]
+                    pixels.append((r << 16) | (g << 8) | b if alpha >= 128 else -1)
+            maps.append(pixels)
+        return {'size': size, 'solid': [coord for point in points for coord in point], 'maps': maps,
+                'textureSize': texture_size}
+    # An exposed face keeps the corresponding orthographic view's color.
+    directions = ((0, 0, 1), (0, 0, -1), (-1, 0, 0), (1, 0, 0), (0, 1, 0), (0, -1, 0))
+    faces = []
+    for (x, y, z), colors in points.items():
+        for index, (dx, dy, dz) in enumerate(directions):
+            if (x + dx, y + dy, z + dz) not in points:
+                red, green, blue, _ = colors[index % 4]
+                faces.append([x, y, z, index, (red << 16) | (green << 8) | blue])
+    if len(faces) > 20000 and size == 36:
+        raise ValueError('模型复杂度过高，请重新生成')
+    return {'version': 1, 'size': size, 'faces': faces}
+
+
+def build_forma_avatar(frames):
+    volume = reconstruct_voxel_avatar(frames, size=64, surface_source=True)
+    try:
+        result = subprocess.run(['node', os.path.join(BASE_DIR, 'forma-avatar', 'build.mjs')],
+                                input=json.dumps(volume), capture_output=True, text=True, timeout=25, check=True)
+        return json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        raise RuntimeError('Forma 建模服务无法生成此模型，请检查本机依赖或重新生成参考图') from error
+
+
+def find_blender():
+    configured = os.environ.get('BLENDER_EXECUTABLE', '').strip()
+    if configured:
+        return shutil.which(configured)
+    executable = shutil.which('blender')
+    if executable:
+        return executable
+    portable = Path(BASE_DIR).parent / '.local' / 'blender'
+    folders = sorted(portable.glob('blender-*'), reverse=True)
+    if os.name == 'nt':
+        installed = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Blender Foundation'
+        folders.extend(sorted(installed.glob('Blender *'), reverse=True))
+    for folder in folders:
+        binary = folder / ('blender.exe' if os.name == 'nt' else 'blender')
+        if binary.is_file():
+            return str(binary)
+    return None
+
+
+def build_blender_avatar(frames, executable):
+    from avatar_color import vivid_mesh
+    volume = reconstruct_voxel_avatar(frames, size=64, surface_source=True, texture_scale=2)
+    script = Path(BASE_DIR) / 'blender-avatar' / 'build.py'
+    try:
+        with tempfile.TemporaryDirectory(prefix='map-blender-') as directory:
+            source = Path(directory) / 'volume.json'
+            output = Path(directory) / 'model.json'
+            source.write_text(json.dumps(volume), encoding='utf-8')
+            subprocess.run([executable, '--background', '--factory-startup', '--disable-autoexec',
+                            '--python-exit-code', '1', '--python', str(script), '--',
+                            str(source), str(output)], capture_output=True, timeout=45, check=True)
+            model = json.loads(output.read_text(encoding='utf-8'))
+            vertices, indices = model.get('vertices', []), model.get('indices', [])
+            if (model.get('version') != 2 or model.get('engine') != 'blender'
+                    or not 27 <= len(vertices) <= 220000 or len(vertices) % 9
+                    or not 3 <= len(indices) <= 120000 or len(indices) % 3):
+                raise ValueError('Invalid Blender mesh')
+            return vivid_mesh(model)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        log = getattr(error, 'stderr', None) or getattr(error, 'stdout', None)
+        if log:
+            sys.stderr.write(log.decode('utf-8', errors='replace')[-1600:] + '\n')
+        raise RuntimeError('Blender 建模失败，请检查本机 Blender 或重新生成参考图') from error
+
+
+def matching_avatar_directory(reference):
+    directory = Path(BASE_DIR).parent / '.local' / 'three-avatar-candidate'
+    try:
+        digest = hashlib.sha256(base64.b64decode(reference.split(',', 1)[1], validate=True)).hexdigest()
+        if digest == (directory / 'reference.sha256').read_text(encoding='ascii').strip():
+            return directory
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def prepared_three_avatar(reference, model_kind='mesh'):
+    directory = matching_avatar_directory(reference)
+    if not directory:
+        return None
+    try:
+        filename = {'papercraft': 'papercraft-model.json', 'blender': 'blender-vivid-model.json'}.get(model_kind, 'forma-model.json')
+        model = json.loads((directory / filename).read_text(encoding='utf-8'))
+        if model.get('version') != 2:
+            return None
+        if (model.get('style') == 'papercraft') != (model_kind == 'papercraft'):
+            return None
+        portrait_path = directory / ('rounded-portrait.png' if model_kind == 'mesh' and model.get('surfaceRevision') else 'portrait.png')
+        portrait = base64.b64encode(portrait_path.read_bytes()).decode('ascii')
+        return {'ok': True, 'model': model, 'baseImage': portrait}
+    except (OSError, ValueError, IndexError):
+        return None
 from urllib.parse import parse_qs, urlparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,7 +294,7 @@ def load_service_env():
                 continue
             key, value = line.split('=', 1)
             key, value = key.strip(), value.strip().strip('"').strip("'")
-            if key in ('AGNES_API_KEY', 'AGNES_BASE_URL') and key not in os.environ:
+            if key in ('AGNES_API_KEY', 'AGNES_BASE_URL', 'BLENDER_EXECUTABLE') and key not in os.environ:
                 os.environ[key] = value
 
 np = None
@@ -262,9 +511,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {'ok': False, 'error': 'unknown path'})
             return
         api_key = os.environ.get('AGNES_API_KEY', '').strip()
-        if not api_key:
-            self._json(503, {'ok': False, 'error': '尚未配置 AGNES_API_KEY。请检查项目根目录的 .env.local。'})
-            return
         try:
             length = int(self.headers.get('Content-Length', '0'))
             if length < 1 or length > 8 * 1024 * 1024:
@@ -276,6 +522,70 @@ class Handler(BaseHTTPRequestHandler):
             style = str(payload.get('style', 'fantasy'))
             detail = str(payload.get('prompt', '')).strip()[:180]
             reference = str(payload.get('reference', '')).strip()
+            action = payload.get('action')
+            model_kind = payload.get('modelKind')
+            blender = None
+            if action == 'referenceViews':
+                directory = matching_avatar_directory(reference)
+                if not directory:
+                    self._json(422, {'ok': False, 'error': '这条形象没有对应的清晰四视角原图'})
+                    return
+                from reference_avatar import build_reference_views
+                try:
+                    views = build_reference_views(directory / 'round-views.json', MAP_FACINGS)
+                except (OSError, ValueError):
+                    self._json(422, {'ok': False, 'error': '清晰四视角原图缺失或损坏'})
+                    return
+                self._json(200, {'ok': True, 'mapViews': views})
+                return
+            if action == 'model' and model_kind == 'papercraft':
+                prepared = prepared_three_avatar(reference, 'papercraft')
+                if not prepared:
+                    self._json(422, {'ok': False, 'error': '当前参考图没有对应的折纸模型，请使用已确认的形象图'})
+                    return
+                self._json(200, prepared)
+                return
+            if action == 'model' and payload.get('reusePrepared') is True and reference.startswith('data:image/'):
+                prepared = prepared_three_avatar(reference, 'blender' if model_kind == 'blender' else 'mesh')
+                previous_resolution = payload.get('preparedAfterResolution')
+                if not isinstance(previous_resolution, int):
+                    previous_resolution = 0
+                previous_surface = payload.get('preparedAfterSurface')
+                if not isinstance(previous_surface, int):
+                    previous_surface = 0
+                engine = 'blender' if model_kind == 'blender' else 'forma'
+                if prepared and prepared['model'].get('engine') == engine and (
+                    prepared['model'].get('surfaceRevision', 0), prepared['model'].get('resolution', 36)
+                ) > (previous_surface, previous_resolution):
+                    self._json(200, prepared)
+                    return
+            if action == 'model' and model_kind == 'blender':
+                blender = find_blender()
+                if not blender:
+                    self._json(503, {'ok': False, 'error': '生成服务未找到 Blender。请安装 Blender 4.5 或配置 BLENDER_EXECUTABLE。'})
+                    return
+            if not api_key:
+                self._json(503, {'ok': False, 'error': '尚未配置 AGNES_API_KEY。请检查项目根目录的 .env.local。'})
+                return
+            if action is not None and (not isinstance(action, str) or action not in ('base', 'base2d', 'model', 'all', 'mapViews', *ACTION_FRAMES)):
+                self._json(400, {'ok': False, 'error': '动作类型无效'})
+                return
+            map_action, map_pitch = payload.get('mapAction'), payload.get('pitch')
+            view_reference = payload.get('viewReference')
+            if action == 'mapViews' and (map_action not in ('idle', 'walk') or map_pitch not in ('low', 'high', 'shared') or not reference):
+                self._json(400, {'ok': False, 'error': '地图视角需要已确认的形象图、倾角和动作'})
+                return
+            if action == 'mapViews' and map_pitch == 'high' and (
+                    not isinstance(view_reference, str)
+                    or not view_reference.startswith('data:image/png;base64,iVBORw0KGgo')
+                    or len(view_reference) > 1024 * 1024):
+                self._json(400, {'ok': False, 'error': '缺少对应的低视角图集，请重新生成地图视角'})
+                return
+            if action == 'base2d' and not reference:
+                self._json(400, {'ok': False, 'error': '生成 2D 展示需要原始立体形象图'})
+                return
+            grid = {'base': 1, 'base2d': 1, 'all': 4, 'mapViews': 4}.get(action, 2)
+            size = '2K' if grid == 4 or action == 'model' else '1K'
             style_guides = {
                 'adventure': 'Use a bold, joyful pirate-adventure shonen manga aesthetic, with a recognizable hat/costume silhouette and saturated colors.',
                 'mecha': 'Use a dramatic retro-futurist biomechanical mecha anime aesthetic, with a restrained palette, plugsuit-inspired costume shapes and sharp contrast.',
@@ -285,34 +595,102 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {'ok': False, 'error': '请选择有效的像素角色风格'})
                 return
             prompt = ('Create a polished anime pixel-art chibi game sprite sheet for a mini-program map avatar. '
-                      'The canvas must contain exactly a 2 by 2 grid of four equal cells, with one full-body character centered in each cell. '
-                      'All four cells show the SAME character, outfit, palette, proportions and scale, with clean clear gutters and no labels. '
-                      'Frames in reading order: idle standing, walk step A, walk step B, cheerful wave. Large expressive anime eyes, oversized head, tiny body, '
+                      f'The square canvas must contain exactly a {grid} by {grid} grid of equal cells, with one full-body character centered in each cell. '
+                      'All cells show the SAME character, outfit, palette, proportions and scale, with clean clear gutters and no labels. '
+                      'Large expressive anime eyes, oversized head, tiny body, '
                       'crisp chunky pixel clusters, limited palette, transparent or pure white background, no scenery, no text, no watermark. '
-                      'Keep the character entirely inside each cell so each quadrant can be cropped independently. ' + style_guides[style])
+                      'Keep the character entirely inside each cell with empty margins and the feet near a consistent baseline. ' + style_guides[style])
+            if action == 'base':
+                prompt = ('Create a square reference illustration of one full-body anime pixel-art chibi character, '
+                          'in a neutral standing pose, facing slightly to the right. Show the complete hair, clothing '
+                          'and shoes, with ample blank margins on all sides. Use visible top and side planes on the hair, '
+                          'shoulders and shoes, with soft volumetric shading in crisp pixel clusters. Use transparent or pure '
+                          'white background, no scenery, no text, and no additional figures. ' + style_guides[style])
+            elif action == 'base2d':
+                prompt = ('Redraw the supplied full-body pixel character as a flat 2D pixel sprite. Match its face, '
+                          'outfit, asymmetric accessories, colors, silhouette, pose, scale and framing. '
+                          'Use flat color clusters and hard pixel edges with minimal shading. Keep the entire figure '
+                          'on a transparent or pure white background with ample margins, no scenery, ground or text.')
+            elif action == 'model':
+                prompt = ('Create a sharp high-resolution 2 by 2 orthographic turnaround of one full-body rounded 3D chibi character. '
+                          'Top left FRONT looking straight at the camera, top right BACK directly away, bottom left LEFT '
+                          'profile looking left, bottom right RIGHT profile looking right. Neutral standing pose, '
+                          'identical proportions, pose, palette, and foot baseline in all four cells, generous margins. '
+                          'Keep visible facial features, crisp bangs, narrow trim and small accessories readable. '
+                          'Use rich true-to-reference local colors, clear red and gold accents when present, and neutral diffuse light. '
+                          'Exclude bloom, cinematic color cast, grain, blur, coarse pixelation and the reference background. '
+                          'No perspective tilt, floor shadow, text, borders or scenery. Pure white or transparent background. ' + style_guides[style])
+                if blender:
+                    if reference:
+                        prompt = prompt.removesuffix(' ' + style_guides[style])
+                    prompt += (' Keep the uploaded reference as the source of identity. Preserve the exact fringe and hair tie position, '
+                               'expressive eyes, asymmetric ornaments, garment construction, and the original positions of color blocks. '
+                               'Keep simple outfits simple. Do not invent gold trim, armor, patterns, jewelry, or extra hair accessories. '
+                               'Use vibrant high-saturation hair, cloth and accessories with clean color separation, natural warm skin, '
+                               'neutral whites and crisp shadows. Use consistent local colors under identical neutral light in all views. '
+                               'Use a big round head, short limbs and a gentle expression. Keep the hands separated from the torso '
+                               'and show the gap between the feet in front and rear views.')
+            elif action == 'all':
+                prompt += ' Rows from top to bottom, frames left to right: ' + '; '.join(
+                    f'row {index}: {poses}' for index, poses in enumerate(ACTION_FRAMES.values(), start=1)) + '.'
+            elif action == 'mapViews':
+                camera = ('a subtle 20 degree downward view, keeping the eyes and clothes fully readable and revealing only a little more crown and shoulders'
+                          if map_pitch == 'high' else 'a low camera about 10 degrees above the horizon')
+                if map_pitch == 'shared':
+                    camera = ('a fixed slightly elevated camera with rounded three-dimensional pixel-art volumes, '
+                              'visible top and side planes on hair and shoulders, and a readable face')
+                prompt += (' Fixed camera: ' + camera + '. Rows top to bottom: front facing camera, back facing away, '
+                           'profile facing screen left, profile facing screen right. In every row the four columns show '
+                           + ACTION_FRAMES[map_action] + '. Keep each pose on a consistent foot baseline. '
+                           'Keep asymmetrical accessories on their original anatomical side. Do not mirror the reference. '
+                           'Do not draw a shadow or ground; those will be added separately.')
+                if map_pitch == 'high':
+                    prompt += (' The first reference is the character identity; the second reference shows the matching low-angle poses. '
+                               'Match every cell to its counterpart, including expression, body height, foot placement, colors and costume details. '
+                               'Change only the small camera angle difference and keep the same full-body silhouette.')
+            elif action:
+                prompt += ' Four frames in reading order: ' + ACTION_FRAMES[action] + '.'
+                if detail:
+                    prompt += ' Apply the extra details to the motion only. Keep the reference character identity, costume and palette.'
+            else:
+                prompt += ' Frames in reading order: idle standing, walk step A, walk step B, cheerful wave.'
             if franchise or character:
                 prompt += ' Character reference: ' + ' / '.join(value for value in (franchise, character) if value) + '. Match the recognizable costume, hair and color cues.'
             if detail:
                 prompt += ' Extra details: ' + detail + '.'
+            stronger_chibi = action in ('base', 'model') or (action == 'mapViews' and map_pitch == 'shared')
+            if stronger_chibi:
+                prompt += (' Use a strongly super-deformed chibi silhouette for a tiny map icon: about 2.2 heads tall, '
+                           'a broad rounded head and large readable eyes, a compact torso, short legs and chunky shoes. '
+                           'Show rounded volumes using a soft upper-left highlight and clear side-plane shadows, '
+                           'with readable blocks of color and a clear outline at 48 pixels.')
             if reference:
                 if not reference.startswith('data:image/') or len(reference) > 7 * 1024 * 1024:
                     self._json(400, {'ok': False, 'error': '参考图片格式或大小不正确'})
                     return
-                prompt += ' Use the supplied reference image as the character identity and costume guide.'
+                prompt += (' Preserve the supplied character identity, facial features, hairstyle, outfit, accessories '
+                           'and palette.')
+                prompt += (' Use the requested chibi proportions for the map icon.' if stronger_chibi
+                           else ' Preserve the original body proportions.')
+                if action == 'mapViews':
+                    prompt += ' Change only camera pitch, facing, and the requested animation pose.'
+                elif action in ('all', *ACTION_FRAMES):
+                    prompt += ' Retain the reference’s rounded pixel-art volumes and top and side shading. Change only motion and expression.'
+                elif action == 'base2d':
+                    prompt += ' Change only the shading into a flat 2D pixel style.'
+            extra_body = {'ratio': '1:1', 'response_format': 'b64_json'}
+            if reference:
+                extra_body['image'] = [reference]
+                if action == 'mapViews' and map_pitch == 'high':
+                    extra_body['image'].append(view_reference)
             request_body = json.dumps({
                 'model': 'agnes-image-2.5-flash',
                 'prompt': prompt,
-                'size': '1K',
+                'size': size,
                 'n': 1,
                 'return_base64': True,
-                'extra_body': {'ratio': '1:1', 'response_format': 'b64_json'}
+                'extra_body': extra_body
             }).encode('utf-8')
-            if reference:
-                request_body = json.dumps({
-                    'model': 'agnes-image-2.5-flash', 'prompt': prompt, 'size': '1K', 'n': 1,
-                    'return_base64': True,
-                    'extra_body': {'ratio': '1:1', 'image': [reference], 'response_format': 'b64_json'}
-                }).encode('utf-8')
             base_url = os.environ.get('AGNES_BASE_URL', 'https://apihub.agnes-ai.com/v1').rstrip('/')
             request = urllib.request.Request(
                 base_url + '/images/generations', data=request_body,
@@ -327,28 +705,40 @@ class Handler(BaseHTTPRequestHandler):
                     data = response.read()
             else:
                 raise RuntimeError('图像服务没有返回图片，请稍后重试')
-            from PIL import Image
-            sheet = Image.open(io.BytesIO(data)).convert('RGB')
-            width, height = sheet.size
-            frames = []
-            for row in range(2):
-                for col in range(2):
-                    frame = sheet.crop((col * width // 2, row * height // 2, (col + 1) * width // 2, (row + 1) * height // 2)).convert('RGBA')
-                    pixels = frame.load()
-                    for y in range(frame.height):
-                        for x in range(frame.width):
-                            red, green, blue, _ = pixels[x, y]
-                            if red > 242 and green > 242 and blue > 242:
-                                pixels[x, y] = (red, green, blue, 0)
-                    bounds = frame.getbbox()
-                    if bounds:
-                        frame = frame.crop(bounds)
-                    frame.thumbnail((144, 176), Image.Resampling.NEAREST)
-                    canvas = Image.new('RGBA', (176, 208), (0, 0, 0, 0))
-                    canvas.alpha_composite(frame, ((176 - frame.width) // 2, 208 - frame.height))
-                    output = io.BytesIO()
-                    canvas.save(output, format='PNG', optimize=True)
-                    frames.append(base64.b64encode(output.getvalue()).decode('ascii'))
+            try:
+                frames = split_action_sheet(data, grid, map_pitch if action == 'mapViews' else None, action)
+            except (ValueError, OSError) as error:
+                self._json(422, {'ok': False, 'error': str(error) if isinstance(error, ValueError) else '动作图集无法读取，请重新生成'})
+                return
+            if action:
+                if action in ('base', 'base2d'):
+                    self._json(200, {'ok': True, 'baseImage': frames[0]})
+                    return
+                if action == 'model':
+                    try:
+                        model = build_blender_avatar(frames, blender) if blender else build_forma_avatar(frames)
+                    except ValueError as error:
+                        self._json(422, {'ok': False, 'error': str(error)})
+                        return
+                    except RuntimeError as error:
+                        self._json(503, {'ok': False, 'error': str(error)})
+                        return
+                    self._json(200, {'ok': True, 'model': model, 'baseImage': frames[0],
+                                     'previewPalette': preview_palette(reference, frames[0])})
+                    return
+                if action == 'mapViews':
+                    saved_pitch = 'high' if map_pitch == 'shared' else map_pitch
+                    views = {f'{map_action}-{saved_pitch}-{facing}': frames[index * 4:(index + 1) * 4]
+                             for index, facing in enumerate(MAP_FACINGS)}
+                    result = {'ok': True, 'mapViews': views}
+                    if map_pitch == 'low':
+                        result['viewReference'] = map_view_reference(frames)
+                    self._json(200, result)
+                    return
+                actions = ({key: frames[index * 4:(index + 1) * 4] for index, key in enumerate(ACTION_FRAMES)}
+                           if action == 'all' else {action: frames})
+                self._json(200, {'ok': True, 'actions': actions})
+                return
             self._json(200, {'ok': True, 'frames': frames})
         except urllib.error.HTTPError as error:
             body = error.read().decode('utf-8', errors='replace')
@@ -368,7 +758,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == '/health':
                 if os.environ.get('AGNES_API_KEY', '').strip():
-                    self._json(200, {'ok': True, 'ready': True, 'mode': 'agnes'})
+                    self._json(200, {'ok': True, 'ready': True, 'mode': 'agnes', 'actions': list(ACTION_FRAMES),
+                                     'baseImage': True, 'baseImage2d': True, 'voxelModel': True})
                     return
                 generator = get_generator()
                 self._json(200, {

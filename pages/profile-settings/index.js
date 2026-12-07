@@ -9,7 +9,7 @@ Page({
     movementSpeed: DEFAULT_SPEED,
     avatarLibrary: [], activeAvatarId: '', switchingAvatar: false,
     profile: null, nickname: '', tagsText: '', avatarKey: 'mika', avatarUrl: '', avatarSource: '', cloudConfigured: !!api.config.envId, demoMode: api.config.demoMode,
-    error: '', loading: false, saving: false, previewOpen: false, previewFrames: [], presenceBusy: false, presence: null, presenceMode: 'place', movementMode: 'stationary', presencePlace: null, presenceShout: '',
+    error: '', loading: false, saving: false, previewOpen: false, previewFrames: [], previewEntry: null, presenceBusy: false, presence: null, presenceMode: 'place', movementMode: 'stationary', presencePlace: null, presenceShout: '',
   },
   onLoad(options = {}) {
     this.setData({ movementSpeed: readSpeed() })
@@ -29,7 +29,10 @@ Page({
     app.globalData.presenceDirty = true
     navigate('home')
   },
-  onShow() { if (this.data.cloudConfigured || this.data.demoMode) this.load() },
+  onShow() {
+    if (this.data.cloudConfigured || this.data.demoMode) this.load()
+    else this.setData({ avatarLibrary: library.read() })
+  },
   onUnload() { this.disposed = true },
   input(event) { this.setData({ nickname: event.detail.value }) },
   tagsInput(event) { this.setData({ tagsText: event.detail.value }) },
@@ -37,17 +40,21 @@ Page({
     if (this.data.avatarSource !== 'ai' || !this.data.avatarUrl) return
     const frames = (this.data.profile?.avatarFrameUrls || []).filter(Boolean)
     const urls = frames.includes(this.data.avatarUrl) ? frames : [this.data.avatarUrl, ...frames]
-    this.setData({ previewFrames: urls, previewOpen: true })
+    const entry = this.data.avatarLibrary.find(row => row.id === this.data.activeAvatarId) || null
+    this.setData({ previewFrames: urls, previewEntry: entry, previewOpen: true })
   },
   closePreview() { this.setData({ previewOpen: false }) },
   aiAvatar() { wx.navigateTo({ url: '/pages/avatar/index' }) },
   previewLibraryAvatar(event) {
     const entry = this.data.avatarLibrary.find(row => row.id === event.currentTarget.dataset.id)
-    if (entry) this.setData({ previewFrames: entry.frames, previewOpen: true })
+    if (entry) this.setData({ previewFrames: [], previewEntry: entry, previewOpen: true })
   },
+  actionSaved(event) { this.setData({ previewEntry: event.detail.entry, avatarLibrary: library.read() }) },
   chooseLibraryAvatar(event) {
     if (Date.now() < (this.ignoreAvatarTapUntil || 0)) return
-    if (event.currentTarget.dataset.id === this.data.activeAvatarId) this.previewLibraryAvatar(event)
+    const entry = this.data.avatarLibrary.find(row => row.id === event.currentTarget.dataset.id)
+    if (!entry) return
+    if (!entry.frames.length || entry.id === this.data.activeAvatarId) this.previewLibraryAvatar(event)
     else this.useAvatar(event)
   },
   async avatarOptions(event) {

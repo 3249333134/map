@@ -7,6 +7,7 @@ Component({
     selected: '',
     inset: -1,
     visible: true,
+    walkMenuOpen: false,
     footer: LAYOUT.footer,
     safeInset: 0,
     unreadBadge: { count: 0 },
@@ -14,7 +15,7 @@ Component({
     items: [
       { id: 'home', label: '首页', icon: 'home' },
       { id: 'service', label: '服务', icon: 'shop' },
-      { id: 'publish', label: '发布' },
+      { id: 'publish', label: '散步盲盒菜单' },
       { id: 'message', label: '消息', icon: 'chat' },
       { id: 'profile', label: '我的', icon: 'user' }
     ]
@@ -28,7 +29,8 @@ Component({
     detached() { this.disposed = true }
   },
   pageLifetimes: {
-    show() { this.loadUnread() }
+    show() { this.loadUnread() },
+    hide() { this.closeWalkMenu() }
   },
   methods: {
     async loadUnread() {
@@ -42,10 +44,22 @@ Component({
       } finally { this.loadingUnread = false }
     },
     tap(event) {
+      if (event.detail.value === 'publish') return this.setData({ walkMenuOpen: !this.data.walkMenuOpen })
+      this.closeWalkMenu()
       const pages = getCurrentPages()
       const page = pages[pages.length - 1]
       if (page?.route === 'pages/index/index') page.navigationTap(event)
       else navigate(event.detail.value)
+    },
+    closeWalkMenu() {
+      if (this.data.walkMenuOpen) this.setData({ walkMenuOpen: false })
+    },
+    openBlindWalk() {
+      this.closeWalkMenu()
+      wx.navigateTo({
+        url: '/pages/blind-walk/index',
+        fail: () => wx.showToast({ title: '暂时无法打开散步盲盒', icon: 'none' })
+      })
     }
   }
 })

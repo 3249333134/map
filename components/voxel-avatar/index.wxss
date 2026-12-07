@@ -1,0 +1,5 @@
+.model { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.model-canvas { display: block; width: 100%; height: 100%; }
+.model-caption { position: absolute; bottom: 8px; left: 0; right: 0; width: max-content; max-width: calc(100% - 16px); margin: auto; padding: 4px 10px; border-radius: 12px; background: #222b24; color: #fff; font-size: 11px; text-align: center; pointer-events: none; }
+.model-motion { pointer-events: auto; line-height: 1.5; }
+.model-motion::after { border: 0; }

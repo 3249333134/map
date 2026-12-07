@@ -10,8 +10,9 @@
       <scroll-view class="avatar-library-scroll" scroll-x enhanced show-scrollbar="{{false}}">
         <view class="avatar-library-row">
           <button wx:for="{{avatarLibrary}}" wx:key="id" class="avatar-choice {{activeAvatarId === item.id ? 'avatar-choice-selected' : ''}}" bindtap="chooseLibraryAvatar" bindlongpress="avatarOptions" data-id="{{item.id}}" disabled="{{switchingAvatar || saving}}" aria-label="{{item.name}}{{activeAvatarId === item.id ? '，当前使用' : ''}}，长按管理">
-            <view class="avatar-choice-portrait"><avatar-head src="{{item.frames[0]}}" /></view>
+            <view class="avatar-choice-portrait"><avatar-head src="{{item.baseImage2d || item.baseImage || (item.actions.idle ? item.actions.idle[0] : item.frames[0])}}" /></view>
             <text class="avatar-choice-name">{{item.name}}</text>
+            <text wx:if="{{!item.frames.length}}" class="avatar-choice-name">待生成动作</text>
           </button>
         </view>
       </scroll-view>
@@ -51,4 +52,4 @@
   <view wx:if="{{error}}" class="error">{{error}}<button class="retry" bindtap="load">重试</button></view>
 
 </view>
-<avatar-preview open="{{previewOpen}}" frames="{{previewFrames}}" bind:close="closePreview" />
+<avatar-preview open="{{previewOpen}}" entry="{{previewEntry}}" frames="{{previewFrames}}" bind:close="closePreview" bind:actionsaved="actionSaved" />

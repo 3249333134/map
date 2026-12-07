@@ -1,1 +1,6 @@
 @import '../../styles/pages.wxss';
+
+.page { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+.row-body { line-height: 26px; }
+.heading.section { margin-top: 24px; font-size: 17px; line-height: 24px; }
+.row .tabs { margin-bottom: 0; }

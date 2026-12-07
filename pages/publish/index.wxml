@@ -5,26 +5,52 @@
       <view class="hero-copy">公开你选择的地点，不会持续公开实时位置。文字草稿自动保存在本机。</view>
       <view class="segmented">
         <button class="{{kind === 'post' ? 'active' : ''}}" data-kind="post" bindtap="kind" disabled="{{busy}}">发动态</button>
+        <button class="{{kind === 'footprint' ? 'active' : ''}}" data-kind="footprint" bindtap="kind" disabled="{{busy}}">发足迹</button>
         <button class="{{kind === 'activity' ? 'active' : ''}}" data-kind="activity" bindtap="kind" disabled="{{busy}}">发活动</button>
       </view>
     </view>
 
     <view class="card section">
-      <view class="card-title">{{kind === 'activity' ? '活动内容' : '动态内容'}}</view>
-      <view class="field"><text class="label">{{kind === 'activity' ? '活动名称（必填）' : '标题（选填）'}}</text><input value="{{title}}" maxlength="40" data-field="title" bindinput="field" disabled="{{busy}}" placeholder="一句话说清楚" /></view>
-      <view class="field"><text class="label">{{kind === 'activity' ? '活动说明' : '正文'}}（必填）</text><textarea value="{{text}}" maxlength="2000" data-field="text" bindinput="field" disabled="{{busy}}" placeholder="写下你想分享的内容" /></view>
+      <view class="card-title">{{kind === 'activity' ? '活动内容' : kind === 'footprint' ? '足迹内容' : '动态内容'}}</view>
+      <view class="field"><text class="label">{{kind === 'activity' ? '活动名称（必填）' : kind === 'footprint' ? '足迹标题（选填）' : '标题（选填）'}}</text><input value="{{title}}" maxlength="40" data-field="title" bindinput="field" disabled="{{busy}}" placeholder="一句话说清楚" /></view>
+      <view class="field"><text class="label">{{kind === 'activity' ? '活动说明' : kind === 'footprint' ? '足迹正文' : '正文'}}（必填）</text><textarea value="{{text}}" maxlength="2000" data-field="text" bindinput="field" disabled="{{busy}}" placeholder="写下你想分享的内容" /></view>
       <picker range="{{categories}}" bindchange="category" disabled="{{busy}}">
         <view class="picker-row"><text>分类</text><view class="picker-value">{{category}}<t-icon name="chevron-right" size="16px" color="#a0a098" /></view></view>
       </picker>
     </view>
 
-    <view class="card section">
+    <view wx:if="{{kind !== 'footprint'}}" class="card section">
       <view class="card-title">地点</view>
       <button class="place-row {{location ? 'picked' : ''}}" bindtap="choosePlace" disabled="{{busy}}">
         <view class="place-icon"><t-icon name="location" size="18px" color="{{location ? '#55663f' : '#8a8a82'}}" /></view>
         <view class="place-copy"><text class="place-name">{{location ? location.place : '选择公开地点（必填）'}}</text><text class="place-hint">{{location ? '仅公开这个地点' : '只公开你确认的位置'}}</text></view>
         <t-icon name="chevron-right" size="16px" color="#a0a098" />
       </button>
+    </view>
+
+    <view wx:if="{{kind === 'footprint'}}" class="card section">
+      <view class="card-title">足迹轨迹 <text class="count">{{checkpoints.length}} / 6</text></view>
+      <view class="muted checkpoint-hint">在地图上依次点选足迹点，点与点之间会自动连成轨迹；可以拖动地图继续选更远的点。</view>
+      <map class="track-picker" latitude="{{trackCenter.latitude}}" longitude="{{trackCenter.longitude}}" scale="{{trackScale}}" markers="{{trackMarkers}}" polyline="{{trackPolyline}}" bindtap="trackTap" enable-rotate="{{false}}" show-compass="{{false}}" />
+      <view wx:for="{{checkpoints}}" wx:key="key" class="checkpoint-row">
+        <view class="checkpoint-top">
+          <text class="checkpoint-index">{{index + 1}}</text>
+          <input class="checkpoint-name" value="{{item.name}}" data-index="{{index}}" data-field="name" bindinput="checkpointField" maxlength="20" placeholder="足迹点 {{index + 1}}" disabled="{{busy}}" />
+          <button class="checkpoint-remove" data-index="{{index}}" bindtap="removeCheckpoint" disabled="{{busy}}">移除</button>
+        </view>
+        <input class="checkpoint-text" value="{{item.text}}" data-index="{{index}}" data-field="text" bindinput="checkpointField" maxlength="60" placeholder="这个点的一句话介绍（选填）" disabled="{{busy}}" />
+        <view class="checkpoint-media">
+          <view wx:if="{{item.image}}" class="checkpoint-thumb">
+            <image src="{{item.image}}" mode="aspectFill" />
+            <button class="checkpoint-thumb-remove" data-index="{{index}}" bindtap="removeCheckpointPhoto" disabled="{{busy}}" aria-label="移除照片">×</button>
+          </view>
+          <button wx:if="{{demoMode && !item.image}}" class="checkpoint-photo-add" data-index="{{index}}" bindtap="chooseCheckpointPhoto" disabled="{{busy}}">＋ 添加照片</button>
+        </view>
+      </view>
+      <view wx:if="{{checkpoints.length}}" class="track-actions">
+        <button class="track-action" bindtap="undoCheckpoint" disabled="{{busy}}">撤销上一个</button>
+        <button class="track-action" bindtap="clearCheckpoints" disabled="{{busy}}">清空轨迹</button>
+      </view>
     </view>
 
     <view class="card section">

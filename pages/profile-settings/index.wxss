@@ -9,11 +9,14 @@
 .avatar-choice:nth-child(6n + 4) .avatar-choice-portrait { background: #b6a1dd; }
 .avatar-choice:nth-child(6n + 5) .avatar-choice-portrait { background: #a8c4ec; }
 .avatar-choice:nth-child(6n + 6) .avatar-choice-portrait { background: #f3ae8c; }
-.avatar-choice-name { display: block; width: 100%; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; color: #62625a; font-size: 11px; line-height: 17px; }
+.avatar-choice-name { display: block; width: 100%; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; color: #62625a; font-size: 12px; line-height: 18px;  }
 .avatar-choice-selected .avatar-choice-portrait { border-color: #202020; }
 .avatar-choice-selected .avatar-choice-name { color: #202020; font-weight: 600; }
-.avatar-library-hint { margin-top: 4px; color: #62625a; font-size: 11px; line-height: 18px; }
-.speed-setting { margin-top: 16px; padding: 12px; border-radius: 12px; background: #f4f4f2; }
+.avatar-library-hint { margin-top: 4px; color: #62625a; font-size: 12px; line-height: 18px;  }
+.speed-setting { margin-top: 16px; padding: 12px; border-radius: 12px; background: var(--ui-bg, #f6f6f4); }
 .speed-heading, .speed-range { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .speed-heading { color: #202020; font-size: 13px; line-height: 20px; }
 .speed-range { margin-bottom: 6px; color: #62625a; font-size: 12px; line-height: 18px; }
+
+.page { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+.page > .section:first-child { margin-top: 0; }

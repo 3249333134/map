@@ -1,13 +1,24 @@
+const { STREET_SCALE, MAP_TILT_SETTINGS, applyAvatarView, recenterAvatar, changeMapTilt, syncMapTilt, toggleMapTilt } = require('../../utils/map-view')
+const ownAvatar = require('../../utils/own-map-avatar')
+const panelMethods = require('../../utils/map-panel')
 const { stops, clamp, snap, isCollapsed, LAYOUT } = require('../../utils/panel')
 const { markersFor, cosplayerMarkersFor, AVATAR_POSE } = require('../../utils/markers')
 const avatarCache = require('../../utils/avatar-cache')
 const { blurLocation } = require('../../utils/location-blur')
 const { travelDuration } = require('../../utils/movement-speed')
+const { WALK_FRAMES, WALK_SETTLE_FRAME } = require('../../utils/map-voxel-sprite')
+const shout = require('../../utils/map-shout')
+const { resetCombo, tapCombo, projectCombo } = require('../../utils/shout-combo')
 
 const api = require('../../utils/api')
+const route = require('../../utils/route')
 const { navigate, syncTabBar, openProfileSettings } = require('../../utils/navigation')
 const EXAMPLES = api.config.demoMode ? require('../../data/demo') : []
 const ENCOUNTER_DURATION = 1500
+// 足迹轨迹取景的顶部留白：不再整块预留胶囊高度，否则内容面板拉大后可用地图只剩几十像素，
+// 整条轨迹会被压得很小；这里只留一点边距，让轨迹铺满面板上方的可见区域。
+const TRACK_TOP_PADDING = 16
+const EARTH_METERS_PER_DEGREE = 111320
 
 function encounterAvatar(person) {
   const key = person.avatar?.avatarKey || 'mika'
@@ -22,50 +33,47 @@ function encounterAvatar(person) {
 }
 
 Page({
-  data: {
-    latitude: 30.6510, longitude: 104.0650, scale: 13,
-    panelHeight: 400, dragging: false, collapsed: false, safeBottom: 0, bottomBarHeight: LAYOUT.footer, panelBottom: LAYOUT.footer, topInset: 100,
+  data: { failedCovers: {}, coverRatios: {}, headerCollapsed: false,
+    latitude: 30.6510, longitude: 104.0650, scale: STREET_SCALE, mapSkew: 0, mapSettings: MAP_TILT_SETTINGS, mapTiltOpen: false,
+    panelHeight: 400, dragging: false, collapsed: false, panelExpanded: false, safeBottom: 0, bottomBarHeight: LAYOUT.footer, panelBottom: LAYOUT.footer, topInset: 100,
     layout: LAYOUT, keyboardHeight: 0, searchFocused: false, viewMode: 'browse',
     query: '', activeCategory: '全部', categories: ['全部', '日常', '散步', '户外'], feedMode: 'people',
-    items: EXAMPLES, cosplayers: [], ownProfile: null, markers: markersFor(EXAMPLES, 0), selectedId: 0, selectedItem: null, selectedPerson: null, scrollTop: 0, scrollIntoView: '',
-    locating: false, locationGranted: false, mapError: false, shoutOpen: false, shoutText: '', shoutBusy: false, friendBusy: false, presenceBusy: false, presenceExpiryText: '', ownPresence: null, encounter: null
+    items: EXAMPLES, cosplayers: [], ownProfile: null, markers: markersFor(EXAMPLES, 0), polylines: [], activeStopIndex: -1, selectedId: 0, selectedItem: null, selectedPerson: null, scrollTop: 0, scrollIntoView: '',
+    ownMapMarker: null, deviceMapMarker: null, mapError: false, shoutOpen: false, shoutText: '', shoutBusy: false,
+    shoutEmojis: shout.EMOJIS, shoutLimit: shout.LIMIT, shoutPublic: false, shoutKeyboardHeight: 0, shoutEffect: null, shoutReaction: null, shoutAvatarTarget: null,
+    friendBusy: false, presenceBusy: false, presenceExpiryText: '', ownPresence: null, encounter: null
     ,loading: false, dataError: '', cursor: null, mapVisible: true, areaDirty: false, demoMode: api.config.demoMode
   },
   onLoad(options = {}) {
     const savedCenter = typeof getApp === 'function' && getApp().globalData.center
     if (savedCenter && Number.isFinite(savedCenter.latitude) && Number.isFinite(savedCenter.longitude)) {
       this.queryCenter = { latitude: savedCenter.latitude, longitude: savedCenter.longitude }
-      this.setData({ latitude: savedCenter.latitude, longitude: savedCenter.longitude, scale: 15 })
+      this.setData({ latitude: savedCenter.latitude, longitude: savedCenter.longitude, scale: STREET_SCALE })
     }
+    this.avatarFallback = { latitude: this.data.latitude, longitude: this.data.longitude }
     this.measure()
     this.initialPost = options.post
   },
   onShow() {
+    this.hidden = false
     syncTabBar(this, 'home', { inset: this.data.safeBottom, visible: !this.data.keyboardHeight })
     if (!this.ready) return
-    if (!api.config.demoMode && !api.config.envId) return
     this.refreshPeopleMarkers()
     this.scheduleIdleAction()
-    if (getApp().globalData.feedDirty) { getApp().globalData.feedDirty = false; this.fetchFeed() }
-    if (getApp().globalData.presenceDirty) {
-      getApp().globalData.presenceDirty = false
-      const center = getApp().globalData.center
-      if (center && Number.isFinite(center.latitude) && Number.isFinite(center.longitude)) {
-        this.queryCenter = { latitude: center.latitude, longitude: center.longitude }
-        this.setData({ latitude: center.latitude, longitude: center.longitude, scale: 15, feedMode: 'people', viewMode: 'browse', selectedPerson: null, selectedItem: null, selectedId: 0 })
-      }
-      this.loadOwnPresence()
-    }
-    else if (this.data.ownPresence?.movementMode === 'fuzzy') this.startFuzzyFollow()
+    this.startOwnIdle()
+    const app = getApp().globalData
+    if (app.feedDirty) { app.feedDirty = false; this.fetchFeed() }
+    const reloadPeople = app.presenceDirty && this.data.feedMode === 'people' && this.data.viewMode === 'browse'
+    app.presenceDirty = false
+    this.loadOwnPresence(reloadPeople)
   },
   onReady() {
     this.ready = true
     this.map = wx.createMapContext('main-map', this)
-    if (this.initialPost) { this.openShared(this.initialPost); return }
-    if (api.config.demoMode || api.config.envId) {
-      getApp().globalData.presenceDirty = false
-      this.loadOwnPresence()
-    } else this.setData({ dataError: '云环境尚未配置，当前无法显示真实 Cos 同好或同步地图位置。' })
+    this.startOwnIdle()
+    getApp().globalData.presenceDirty = false
+    this.loadOwnPresence(!this.initialPost)
+    if (this.initialPost) this.openShared(this.initialPost)
   },
   onResize() {
     const info = wx.getWindowInfo()
@@ -74,6 +82,11 @@ Page({
     this.measure()
   },
   onHide() {
+    this.hidden = true
+    this.clearShoutEffect()
+    if (this.data.shoutOpen) this.setData({ shoutOpen: !!this.choosingShoutPlace, shoutKeyboardHeight: 0 })
+    this.locationRequest = null
+    this.recenterVersion = (this.recenterVersion || 0) + 1
     this.cancelEncounter()
     this.stopIdleAction()
     this.stopFuzzyFollow()
@@ -81,14 +94,16 @@ Page({
     if (this.data.searchFocused) this.finishSearch({ adjustMap: false })
     clearTimeout(this.mapFitTimer)
   },
-  onUnload() { this.disposed = true; this.cancelEncounter(); this.stopIdleAction(); this.stopFuzzyFollow(); clearTimeout(this.mapFitTimer); clearTimeout(this.searchTimer); this.feedVersion = (this.feedVersion || 0) + 1 },
+  onUnload() { this.disposed = true; this.clearShoutEffect(); this.cancelEncounter(); this.stopIdleAction(); this.stopFuzzyFollow(); clearTimeout(this.mapFitTimer); clearTimeout(this.searchTimer); this.feedVersion = (this.feedVersion || 0) + 1 },
   peopleMarkers(people, selectedId) {
-    return cosplayerMarkersFor(people, selectedId, person => {
-      if (person.isMine && this.walkPose) return this.walkPose
-      return person.id === this.wavingPersonId ? AVATAR_POSE.wave : AVATAR_POSE.standing
-    })
+    return cosplayerMarkersFor(people.filter(person => !person.isMine), selectedId,
+      person => person.id === this.wavingPersonId ? AVATAR_POSE.wave : AVATAR_POSE.standing)
   },
   refreshPeopleMarkers() {
+    if (this.avatarFallback && typeof getApp === 'function') {
+      const isWaving = this.data.cosplayers.some(person => person.isMine && person.id === this.wavingPersonId)
+      ownAvatar.render(this, this.walkPose || (isWaving ? AVATAR_POSE.wave : AVATAR_POSE.standing))
+    }
     if (this.data.feedMode === 'people' && this.data.mapVisible && this.data.cosplayers.length) {
       this.setData({ markers: this.peopleMarkers(this.data.cosplayers, this.data.selectedId) })
     }
@@ -115,80 +130,55 @@ Page({
   },
   stopIdleAction() {
     clearTimeout(this.idleActionTimer)
+    clearInterval(this.ownIdleTimer)
+    this.idleFrame = 0
     this.wavingPersonId = null
   },
-  measure() {
-    const info = wx.getWindowInfo()
-    this.windowHeight = info.windowHeight
-    this.windowWidth = info.windowWidth
-    const safeBottom = Math.max(0, info.screenHeight - (info.safeArea ? info.safeArea.bottom : info.screenHeight))
-    const bottomBarHeight = LAYOUT.footer + safeBottom
-    const capsule = typeof wx.getMenuButtonBoundingClientRect === 'function' ? wx.getMenuButtonBoundingClientRect() : null
-    this.drag = null
-    this.relayout(this.panelStop === undefined ? 1 : this.panelStop, { safeBottom, bottomBarHeight, topInset: (capsule && capsule.bottom ? capsule.bottom : (info.statusBarHeight || 0) + 44) + 12 })
+  startOwnIdle() {
+    clearInterval(this.ownIdleTimer)
+    this.ownIdleTimer = setInterval(() => {
+      if (this.hidden || this.isWalking || this.data.encounter || !this.data.mapVisible
+        || this.data.viewMode === 'detail' || this.data.shoutOpen) return
+      ownAvatar.advanceIdle(this)
+    }, 320)
   },
-  relayout(stop, patch = {}) {
-    const state = { ...this.data, ...patch }
-    const panelBottom = state.keyboardHeight || state.bottomBarHeight
-    this.targets = stops(this.windowHeight - panelBottom)
-    this.updatePanel(this.targets[state.viewMode === 'detail' ? 1 : stop], { ...patch, panelBottom })
-  },
-  updatePanel(height, patch = {}) {
-    const dragging = !!patch.dragging
-    const collapsed = isCollapsed(height, this.targets[0], this.data.collapsed, dragging)
-    if (!dragging) this.panelStop = this.targets.indexOf(snap(height, 0, this.targets))
-    this.setData({ ...patch, panelHeight: height, collapsed, dragging })
-    if (patch.safeBottom !== undefined || patch.keyboardHeight !== undefined) {
-      syncTabBar(this, 'home', { inset: this.data.safeBottom, visible: !this.data.keyboardHeight })
-    }
-  },
+  ...panelMethods,
   navigationTap(event) {
     if (typeof getApp === 'function') getApp().globalData.center = this.queryCenter || { latitude: this.data.latitude, longitude: this.data.longitude }
     navigate(event.detail.value)
   },
-  switchToPeople() { this.setData({ feedMode: 'people', selectedPerson: null, selectedItem: null, selectedId: 0, viewMode: 'browse', query: '' }); this.loadPeople() },
-  switchToPosts() { this.setData({ feedMode: 'posts', selectedPerson: null, selectedItem: null, selectedId: 0, viewMode: 'browse', query: '' }); this.fetchFeed() },
-  dragStart(event) {
-    if (this.data.viewMode !== 'browse') return
-    if (this.data.searchFocused) { this.finishSearch(); wx.hideKeyboard({}); return }
+  switchToPeople() {
+    this.clearShoutEffect()
+    this.locationRequest = null
+    this.setData({ feedMode: 'people', selectedPerson: null, selectedItem: null, selectedId: 0, viewMode: 'browse', query: '', polylines: [], activeStopIndex: -1, markers: this.peopleMarkers(this.data.cosplayers, 0) })
+    if (this.map) this.locate()
+    this.loadPeople()
+  },
+  switchToPosts() {
+    this.clearShoutEffect()
     clearTimeout(this.mapFitTimer)
-    const touch = event.touches[0]
+    this.recenterVersion = (this.recenterVersion || 0) + 1
+    this.setData({ feedMode: 'posts', selectedPerson: null, selectedItem: null, selectedId: 0, viewMode: 'browse', query: '', polylines: [], activeStopIndex: -1, markers: markersFor(this.data.items, 0) })
+    this.locateDevice(false)
+    this.fetchFeed()
+  },
+  swipeStart(event) {
+    const touch = event.touches && event.touches[0]
     if (!touch) return
-    this.drag = { y: touch.clientY, height: this.data.panelHeight, lastY: touch.clientY, lastTime: Date.now(), velocity: 0, distance: 0 }
-    this.updatePanel(this.data.panelHeight, { dragging: true })
+    this.swipeGesture = { x: touch.clientX, y: touch.clientY, time: Date.now() }
   },
-  dragMove(event) {
-    if (!this.drag || !event.touches.length) return
-    const y = event.touches[0].clientY
-    const now = Date.now()
-    const elapsed = now - this.drag.lastTime
-    if (elapsed > 0 && y !== this.drag.lastY) this.drag.velocity = (this.drag.lastY - y) / elapsed
-    this.drag.distance = Math.max(this.drag.distance, Math.abs(this.drag.y - y))
-    this.drag.lastY = y
-    this.drag.lastTime = now
-    const height = Math.round(clamp(this.drag.height + this.drag.y - y, this.targets[0], this.targets[1]))
-    if (height !== this.data.panelHeight) this.updatePanel(height, { dragging: true })
-  },
-  dragEnd() {
-    this.settleDrag(false)
-  },
-  dragCancel() {
-    this.settleDrag(true)
-  },
-  settleDrag(cancelled) {
-    if (!this.drag) return
-    const velocity = cancelled || this.drag.distance < 8 || Date.now() - this.drag.lastTime > 100 ? 0 : this.drag.velocity
-    const height = snap(this.data.panelHeight, velocity, this.targets, cancelled ? undefined : this.drag.height)
-    if (this.drag.distance >= 8) this.ignoreTapUntil = Date.now() + 180
-    this.drag = null
-    this.updatePanel(height)
-  },
-  togglePanel() {
-    if (this.data.viewMode !== 'browse') return
-    if (Date.now() < (this.ignoreTapUntil || 0)) return
-    if (this.data.searchFocused) { this.finishSearch({ adjustMap: false }); wx.hideKeyboard({}) }
-    clearTimeout(this.mapFitTimer)
-    this.updatePanel(this.data.collapsed ? this.targets[1] : this.targets[0])
+  swipeCancel() { this.swipeGesture = null },
+  swipeEnd(event) {
+    const start = this.swipeGesture
+    this.swipeGesture = null
+    if (!start || this.data.viewMode !== 'browse') return
+    const touch = event.changedTouches && event.changedTouches[0]
+    if (!touch) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Date.now() - start.time > 1000 || Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.3) return
+    if (dx < 0 && this.data.feedMode === 'people') this.switchToPosts()
+    else if (dx > 0 && this.data.feedMode === 'posts') this.switchToPeople()
   },
   searchFocus() {
     if (this.data.searchFocused || this.data.viewMode !== 'browse') return
@@ -215,6 +205,34 @@ Page({
   clearSearch() { this.setData({ query: '' }); this.filter() },
   resetFilters() { this.setData({ query: '', activeCategory: '全部' }); this.filter() },
   category(event) { this.setData({ activeCategory: event.currentTarget.dataset.category }); this.filter() },
+  categorySwipeStart(event) {
+    const touch = event.touches && event.touches[0]
+    if (!touch) return
+    this.categorySwipeGesture = { x: touch.clientX, y: touch.clientY, time: Date.now() }
+  },
+  categorySwipeCancel() { this.categorySwipeGesture = null },
+  categorySwipeEnd(event) {
+    const start = this.categorySwipeGesture
+    this.categorySwipeGesture = null
+    if (!start || this.data.viewMode !== 'browse') return
+    const touch = event.changedTouches && event.changedTouches[0]
+    if (!touch) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Date.now() - start.time > 1000 || Math.abs(dx) < 30 || Math.abs(dx) < Math.abs(dy) * 1.3) return
+    if (this.data.feedMode === 'people') {
+      if (dx < 0) this.switchToPosts()
+      return
+    }
+    const categories = this.data.categories
+    const index = categories.indexOf(this.data.activeCategory)
+    if (index < 0) return
+    if (dx > 0 && index === 0) { this.switchToPeople(); return }
+    const next = index + (dx < 0 ? 1 : -1)
+    if (next < 0 || next >= categories.length) return
+    this.setData({ activeCategory: categories[next] })
+    this.filter()
+  },
   filter() {
     if (this.data.feedMode === 'people') {
       const query = this.data.query.trim().toLowerCase()
@@ -234,15 +252,25 @@ Page({
     const source = this.posts || EXAMPLES
     const items = source.filter(item => (this.data.activeCategory === '全部' || item.category === this.data.activeCategory) && `${item.title}${item.text}${item.place}`.toLowerCase().includes(query))
     const selectedItem = items.find(item => item.id === this.data.selectedId) || null
-    this.setData({ items, selectedItem, selectedId: selectedItem ? selectedItem.id : 0, viewMode: selectedItem ? this.data.viewMode : 'browse', markers: markersFor(items, selectedItem ? selectedItem.id : 0) })
+    this.setData({ items, selectedItem, selectedId: selectedItem ? selectedItem.id : 0, viewMode: selectedItem ? this.data.viewMode : 'browse', markers: markersFor(items, selectedItem ? selectedItem.id : 0), polylines: selectedItem && selectedItem.kind === 'footprint' && selectedItem.track ? selectedItem.track.polyline || [] : [] })
     this.relayout(this.data.searchFocused ? 1 : this.panelStop)
     this.resetScroll()
     this.scheduleMapFit()
   },
-  scrolled(event) { this.scrollPosition = event.detail.scrollTop },
+  scrolled(event) {
+    const top = Math.max(0, event.detail.scrollTop || 0)
+    const previous = this.scrollPosition || 0
+    this.scrollPosition = top
+    if (this.data.feedMode !== 'posts') return
+    const delta = top - previous
+    // 列表向下浏览时收起分类行，回到顶部或向上回滚时展开。
+    if (top <= 6) { if (this.data.headerCollapsed) this.setData({ headerCollapsed: false }); return }
+    if (delta > 6 && !this.data.headerCollapsed) this.setData({ headerCollapsed: true })
+    else if (delta < -6 && this.data.headerCollapsed) this.setData({ headerCollapsed: false })
+  },
   resetScroll(anchor = '') {
     // 先同步实际滚动位置，确保重复筛选时 scroll-top=0 仍会触发滚动。
-    this.setData({ scrollTop: this.scrollPosition || 0, scrollIntoView: '' }, () => {
+    this.setData({ scrollTop: this.scrollPosition || 0, scrollIntoView: '', headerCollapsed: false }, () => {
       if (!this.disposed) this.setData({ scrollTop: 0, scrollIntoView: anchor })
     })
     this.scrollPosition = 0
@@ -251,13 +279,18 @@ Page({
     this.selectPoint(api.config.demoMode ? Number(event.currentTarget.dataset.id) : event.currentTarget.dataset.id)
   },
   async mapTap(event) {
-    if (this.data.encounter || this.data.feedMode !== 'people' || this.data.viewMode !== 'browse') return
+    if (this.data.shoutOpen || this.data.encounter || this.data.feedMode !== 'people' || this.data.viewMode !== 'browse') return
+    this.clearShoutEffect()
     const { latitude, longitude } = event.detail || {}
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return
-    wx.showToast({ title: '形象正在走过去', icon: 'none', duration: 900 })
     await this.prepareAndWalk({ latitude, longitude })
   },
   markerTap(event) {
+    if (Number(event.detail.markerId) === ownAvatar.OWN_MARKER_ID) {
+      if (this.data.shoutOpen) this.tapShoutAvatar()
+      else this.openShout()
+      return
+    }
     if (this.data.feedMode === 'people') {
       const person = this.data.cosplayers.find(row => (row.markerId || row.id) === event.detail.markerId)
       if (!person) return
@@ -295,66 +328,37 @@ Page({
     } catch (error) { if (!this.disposed && version === this.peopleVersion) this.setData({ dataError: error.message }) }
     finally { if (!this.disposed && version === this.peopleVersion) this.setData({ loading: false }) }
   },
-  async loadOwnPresence() {
+  async loadOwnPresence(reloadPeople = true) {
     const version = this.ownPresenceVersion = (this.ownPresenceVersion || 0) + 1
-    try {
-      const [result, profile] = await Promise.all([api.request('presence.me'), api.request('user.me')])
-      if (this.disposed || version !== this.ownPresenceVersion || this.isWalking) return
-      const active = result?.active && result.expiresAt > Date.now() ? result : null
-      this.setData({ ownPresence: active, ownProfile: profile })
-      this.walkPosition = active ? { latitude: active.latitude, longitude: active.longitude } : null
-      if (active) {
-        this.queryCenter = { latitude: active.latitude, longitude: active.longitude }
-        this.setData({ latitude: active.latitude, longitude: active.longitude, scale: 15 })
-        if (active.movementMode === 'fuzzy') {
-          this.lastBlurCell = blurLocation(active.latitude, active.longitude).cellKey
-          this.startFuzzyFollow()
-        } else this.stopFuzzyFollow()
-      } else this.stopFuzzyFollow()
-    } catch (_) {
-      // Nearby public browsing remains available if the user's own presence request fails.
+    const own = await ownAvatar.load(this)
+    if (!own || version !== this.ownPresenceVersion || this.isWalking) return
+    const active = own.presence
+    this.setData({ ownPresence: active, ownProfile: own.profile })
+    const point = ownAvatar.position()
+    this.walkPosition = active ? point : null
+    if (!this.avatarCentered && point) {
+      this.avatarCentered = true
+      if (!this.initialPost && this.data.feedMode === 'people' && this.data.viewMode === 'browse') {
+        this.queryCenter = point
+        applyAvatarView(this, point, 'scale', STREET_SCALE)
+      }
     }
-    if (!this.disposed && version === this.ownPresenceVersion && !this.isWalking) await this.loadPeople()
+    if (active?.movementMode === 'fuzzy') {
+      this.lastBlurCell = blurLocation(active.latitude, active.longitude).cellKey
+      this.startFuzzyFollow()
+    } else this.stopFuzzyFollow()
+    if (reloadPeople && this.data.feedMode === 'people') await this.loadPeople()
   },
   async prepareAndWalk(destination, handshakePerson = null) {
-    if (this.data.presenceBusy || this.data.encounter) return
-    if (this.data.ownPresence?.active) {
-      await this.walkOwnAvatarTo(destination, handshakePerson)
+    if (this.data.presenceBusy || this.data.shoutBusy || this.data.encounter) return
+    this.clearShoutEffect()
+    const publicWalk = !!this.data.ownPresence?.active && this.data.ownPresence.expiresAt > Date.now()
+    if (handshakePerson && !publicWalk) {
+      wx.showToast({ title: '开启地图出现后即可和同好握手', icon: 'none' })
       return
     }
-    this.setData({ presenceBusy: true })
-    try {
-      const profile = await api.request('user.me')
-      if (!profile?.nickname) {
-        wx.showToast({ title: '先到“我的”保存昵称和形象', icon: 'none' })
-        navigate('profile', { setup: true })
-        return
-      }
-      const center = await new Promise((resolve, reject) => {
-        if (!this.map) { resolve({ latitude: this.data.latitude, longitude: this.data.longitude }); return }
-        this.map.getCenterLocation({ success: resolve, fail: reject })
-      })
-      const point = { latitude: center.latitude, longitude: center.longitude, place: '地图漫游', mode: 'current', movementMode: 'virtual', shout: '' }
-      const result = await api.request('presence.set', point)
-      this.peopleVersion = (this.peopleVersion || 0) + 1
-      this.ownPresenceVersion = (this.ownPresenceVersion || 0) + 1
-      this.queryCenter = { latitude: point.latitude, longitude: point.longitude }
-      const self = {
-        id: profile.id || 'self', isMine: true, ...point, active: true, expiresAt: result.expiresAt,
-        avatar: { id: profile.id || 'self', nickname: profile.nickname, avatarKey: profile.avatarKey || 'mika', avatarUrl: profile.avatarUrl || '', avatarFrameUrls: profile.avatarFrameUrls || [], tags: profile.tags || [] },
-        avatarFramePaths: profile.avatarFrameUrls || [],
-        friendStatus: ''
-      }
-      const people = this.assignPeople([self, ...(this.allCosplayers || this.data.cosplayers).filter(person => !person.isMine)])
-      this.allCosplayers = people
-      const query = this.data.query.trim().toLowerCase()
-      const cosplayers = people.filter(person => person.isMine || `${person.avatar?.nickname || ''} ${(person.avatar?.tags || []).join(' ')} ${person.shout || ''} ${person.place || ''}`.toLowerCase().includes(query))
-      this.setData({ ownPresence: { ...point, active: true, expiresAt: result.expiresAt }, cosplayers, markers: this.peopleMarkers(cosplayers, 0) })
-      getApp().globalData.presenceDirty = true
-      this.setData({ presenceBusy: false })
-      await this.walkOwnAvatarTo(destination, handshakePerson)
-    } catch (error) { if (!this.disposed) api.toast(error) }
-    finally { if (!this.disposed) this.setData({ presenceBusy: false }) }
+    if (!handshakePerson) wx.showToast({ title: '形象正在走过去', icon: 'none', duration: 900 })
+    await this.walkOwnAvatarTo(destination, handshakePerson, publicWalk)
   },
   startFuzzyFollow() {
     this.stopFuzzyFollow()
@@ -369,7 +373,7 @@ Page({
     return this.fuzzyUpdatePromise
   },
   async updateFuzzyLocation() {
-    if (this.fuzzyUpdating || this.disposed || this.data.ownPresence?.movementMode !== 'fuzzy') return
+    if (this.fuzzyUpdating || this.disposed || this.data.shoutBusy || this.data.presenceBusy || this.data.ownPresence?.movementMode !== 'fuzzy') return
     this.fuzzyUpdating = true
     try {
       const location = await new Promise((resolve, reject) => wx.getLocation({ type: 'gcj02', success: resolve, fail: reject }))
@@ -379,16 +383,18 @@ Page({
       const point = { latitude: blurred.latitude, longitude: blurred.longitude, place: '约500米范围', mode: 'current', movementMode: 'fuzzy', shout: this.data.ownPresence.shout || '' }
       const result = await api.request('presence.set', point)
       if (this.disposed) return
+      this.clearShoutEffect()
       this.lastBlurCell = blurred.cellKey
       this.queryCenter = { latitude: point.latitude, longitude: point.longitude }
       const cosplayers = this.data.cosplayers.map(person => person.isMine ? { ...person, ...point, active: true, expiresAt: result.expiresAt } : person)
       this.allCosplayers = (this.allCosplayers || []).map(person => person.isMine ? { ...person, ...point, active: true, expiresAt: result.expiresAt } : person)
-      this.setData({ ownPresence: { ...this.data.ownPresence, ...point, active: true, expiresAt: result.expiresAt }, cosplayers, markers: this.peopleMarkers(cosplayers, this.data.selectedId), latitude: point.latitude, longitude: point.longitude })
+      this.setData({ ownPresence: { ...this.data.ownPresence, ...point, active: true, expiresAt: result.expiresAt }, cosplayers, markers: this.peopleMarkers(cosplayers, this.data.selectedId) })
+      ownAvatar.setPresence(this, this.data.ownPresence)
     } catch (_) {
       // A temporary location failure leaves the last coarse position active.
     } finally { this.fuzzyUpdating = false }
   },
-  async walkOwnAvatarTo(destination, handshakePerson = null) {
+  async walkOwnAvatarTo(destination, handshakePerson = null, publicWalk = true) {
     if (this.data.presenceBusy) return
     const encounterVersion = this.encounterVersion
     this.stopFuzzyFollow()
@@ -398,15 +404,15 @@ Page({
     this.setData({ presenceBusy: true })
     if (this.fuzzyUpdating && this.fuzzyUpdatePromise) await this.fuzzyUpdatePromise
     const presence = this.data.ownPresence
-    const own = this.data.cosplayers.find(person => person.isMine)
-    if (!own || !presence?.active) {
+    const own = this.data.cosplayers.find(person => person.isMine) || { isMine: true, avatar: this.data.ownProfile }
+    const start = publicWalk ? this.walkPosition || (presence?.active ? ownAvatar.position() : null) : ownAvatar.position()
+    if (!start) {
       this.isWalking = false
       this.setData({ presenceBusy: false })
       wx.showToast({ title: '你的形象还未加载出来，请再点一次地图', icon: 'none' })
       return
     }
     const runId = this.walkRunId = (this.walkRunId || 0) + 1
-    const start = this.walkPosition || { latitude: presence.latitude, longitude: presence.longitude }
     let target = { latitude: destination.latitude, longitude: destination.longitude }
     const latMeters = (target.latitude - start.latitude) * 111320
     const lonMeters = (target.longitude - start.longitude) * 111320 * Math.cos(start.latitude * Math.PI / 180)
@@ -415,26 +421,32 @@ Page({
       const ratio = 10 / distance
       target = { latitude: target.latitude - (target.latitude - start.latitude) * ratio, longitude: target.longitude - (target.longitude - start.longitude) * ratio }
     }
-    this.walkPosition = start
+    if (publicWalk) this.walkPosition = start
     this.walkTarget = target
     this.setData({ loading: false })
-    this.setData({ ownPresence: { ...presence, movementMode: 'virtual' } })
+    if (publicWalk) this.setData({ ownPresence: { ...presence, movementMode: 'virtual' } })
     try {
       const duration = travelDuration(distance)
-      if (duration) await this.animateOwnMarker(own, start, target, duration)
-      this.walkPose = null
+      if (duration) await this.animateOwnMarker(own, start, target, duration, publicWalk)
       if (this.disposed || runId !== this.walkRunId) return
+      this.walkPose = null
+      this.walkFrame = null
+      this.walkCycleFrame = null
+      this.idleFrame = 0
+      if (!publicWalk) { ownAvatar.walk(this, target); return }
       this.walkPosition = target
       const point = { ...this.data.ownPresence, ...target, mode: 'current', movementMode: 'virtual' }
       this.queryCenter = { latitude: target.latitude, longitude: target.longitude }
       const cosplayers = this.data.cosplayers.map(person => person.isMine ? { ...person, ...target, movementMode: 'virtual', place: point.place } : person)
       this.allCosplayers = (this.allCosplayers || []).map(person => person.isMine ? { ...person, ...target, movementMode: 'virtual', place: point.place } : person)
       this.setData({ ownPresence: { ...point, active: true }, cosplayers })
+      ownAvatar.setPresence(this, this.data.ownPresence)
       this.refreshPeopleMarkers()
       getApp().globalData.presenceDirty = true
       const result = await api.request('presence.set', point)
       if (this.disposed || runId !== this.walkRunId) return
       this.setData({ ownPresence: { ...this.data.ownPresence, expiresAt: result.expiresAt } })
+      ownAvatar.setPresence(this, this.data.ownPresence)
       if (handshakePerson && encounterVersion === this.encounterVersion && this.data.feedMode === 'people' && this.data.viewMode === 'browse') {
         this.showEncounter(own, handshakePerson)
       }
@@ -442,17 +454,42 @@ Page({
     finally {
       if (runId === this.walkRunId) {
         this.isWalking = false
+        this.walkFrame = null
+        this.walkCycleFrame = null
         this.walkTarget = null
-        if (this.walkPose) { this.walkPose = null; if (!this.disposed) this.refreshPeopleMarkers() }
+        if (this.walkPose) {
+          this.walkPose = null
+          if (!this.disposed) {
+            this.refreshPeopleMarkers()
+            ownAvatar.render(this)
+          }
+        }
       }
       if (!this.disposed && runId === this.walkRunId) this.setData({ presenceBusy: false })
     }
   },
   showEncounter(own, target) {
     const person = this.data.cosplayers.find(row => row.id === target.id) || target
-    this.setData({ encounter: { duration: ENCOUNTER_DURATION, avatars: [encounterAvatar(own), encounterAvatar(person)] } })
+    const highFive = ownAvatar.actionFrames('highFive')
+    const avatars = [encounterAvatar(own), encounterAvatar(person)]
+    const fullBody = ownAvatar.actionFrames('idle')?.[0]
+    if (this.data.ownMapModelPath || fullBody) {
+      avatars[0] = { ...avatars[0], portrait: fullBody || '', action: '' }
+    }
+    if (highFive) {
+      avatars[0] = { ...avatars[0], portrait: highFive[0], action: '' }
+      let frame = 0
+      clearInterval(this.encounterFrameTimer)
+      this.encounterFrameTimer = setInterval(() => {
+        if (this.disposed || !this.data.encounter || frame >= highFive.length - 1) return
+        frame += 1
+        this.setData({ 'encounter.avatars[0].portrait': highFive[frame] })
+      }, ENCOUNTER_DURATION / 4)
+    }
+    this.setData({ encounter: { duration: ENCOUNTER_DURATION, avatars } })
     if (typeof wx.vibrateShort === 'function') wx.vibrateShort({ type: 'light' })
     this.encounterTimer = setTimeout(() => {
+      clearInterval(this.encounterFrameTimer)
       if (this.disposed || !this.data.encounter) return
       this.setData({ encounter: null })
       if (this.data.feedMode === 'people' && this.data.viewMode === 'browse') {
@@ -463,28 +500,35 @@ Page({
   cancelEncounter() {
     this.encounterVersion = (this.encounterVersion || 0) + 1
     clearTimeout(this.encounterTimer)
+    clearInterval(this.encounterFrameTimer)
     if (this.data.encounter && !this.disposed) this.setData({ encounter: null })
   },
   encounterTap() {},
-  async animateOwnMarker(own, start, target, duration) {
-    return this.animateOwnMarkerFallback(start, target, duration)
+  async animateOwnMarker(own, start, target, duration, publicWalk) {
+    return this.animateOwnMarkerFallback(start, target, duration, publicWalk)
   },
-  async animateOwnMarkerFallback(start, target, duration) {
-    const steps = Math.max(2, Math.min(100, Math.ceil(duration / 50)))
-    const delay = Math.max(16, Math.round(duration / steps))
-    for (let step = 1; step <= steps; step += 1) {
+  async animateOwnMarkerFallback(start, target, duration, publicWalk = true) {
+    ownAvatar.faceMovement(start, target)
+    const cycles = Math.max(1, Math.round(duration / 650))
+    const cycleFrames = cycles * WALK_FRAMES
+    const steps = Math.max(cycleFrames, Math.ceil(duration / 36))
+    const beganAt = Date.now()
+    const ramp = .12
+    for (let step = 0; step <= steps; step += 1) {
       if (this.disposed || !this.isWalking) return false
-      this.walkPose = Math.floor((step - 1) * delay / 150) % 2 ? AVATAR_POSE.walkB : AVATAR_POSE.walkA
+      const arrived = step === steps
+      this.walkCycleFrame = arrived ? WALK_SETTLE_FRAME : Math.floor(step * cycleFrames / steps) % WALK_FRAMES
+      this.walkFrame = arrived ? 0 : Math.floor(this.walkCycleFrame * 4 / WALK_FRAMES)
+      this.walkPose = this.walkFrame % 2 ? AVATAR_POSE.walkB : AVATAR_POSE.walkA
       const t = step / steps
-      const ratio = t * t * (3 - 2 * t)
+      // Short acceleration and braking ramps keep middle steps at an even pace.
+      const distanceAt = progress => progress * progress / (2 * ramp * (1 - ramp))
+      const ratio = t < ramp ? distanceAt(t) : t > 1 - ramp ? 1 - distanceAt(1 - t) : (t - ramp / 2) / (1 - ramp)
       const position = { latitude: start.latitude + (target.latitude - start.latitude) * ratio, longitude: start.longitude + (target.longitude - start.longitude) * ratio }
-      const cosplayers = this.data.cosplayers.map(person => person.isMine ? { ...person, ...position } : person)
-      this.allCosplayers = (this.allCosplayers || []).map(person => person.isMine ? { ...person, ...position } : person)
-      const patch = { cosplayers }
-      if (this.data.feedMode === 'people' && this.data.mapVisible) patch.markers = this.peopleMarkers(cosplayers, this.data.selectedId)
-      this.setData(patch)
-      this.walkPosition = position
-      if (step < steps) await new Promise(resolve => setTimeout(resolve, delay))
+      if (publicWalk) this.walkPosition = position
+      ownAvatar.walk(this, position, this.walkPose)
+      const delay = arrived ? 45 : Math.max(0, beganAt + (step + 1) * duration / steps - Date.now())
+      await new Promise(resolve => setTimeout(resolve, delay))
     }
     return true
   },
@@ -494,10 +538,37 @@ Page({
     if (person.isMine) { this.openOwnSettings(); return }
     this.showPerson(person)
   },
+  focusPost(event) {
+    const item = this.data.items.find(row => row.id === event.currentTarget.dataset.id)
+    if (!item) return
+    this.setData({ selectedId: item.id, markers: markersFor(this.data.items, item.id) })
+    this.scheduleMapFit(item)
+  },
+  coverFailed(event) { this.setData({ failedCovers: { ...this.data.failedCovers, [event.currentTarget.dataset.id]: true } }) },
+  coverLoaded(event) {
+    const { width, height } = event.detail || {}
+    if (!(width > 0) || !(height > 0)) return
+    const ratio = Math.min(1.5, Math.max(0.6, height / width))
+    this.setData({ [`coverRatios.${event.currentTarget.dataset.id}`]: Math.round(100 / ratio) })
+  },
+  async postAction(event) {
+    if (this.data.postBusy) return
+    const { id, action } = event.currentTarget.dataset
+    const item = this.data.items.find(row => row.id === id)
+    if (!item || !['like.set', 'favorite.set'].includes(action)) return
+    this.setData({ postBusy: true })
+    try {
+      await api.ensureProfile()
+      await api.request(action, { id, active: action === 'like.set' ? !item.liked : !item.saved })
+      const updated = api.decorate(await api.request('content.get', { id }))
+      if (!this.disposed) this.setData({ items: this.data.items.map(row => row.id === id ? { ...row, ...updated } : row) })
+    } catch (error) { api.toast(error) }
+    finally { if (!this.disposed) this.setData({ postBusy: false }) }
+  },
   openOwnSettings() { openProfileSettings() },
   showPerson(person) {
     this.finishSearch({ adjustMap: false }); this.drag = null; wx.hideKeyboard({})
-    this.relayout(1, { viewMode: 'person', selectedId: person.id, selectedPerson: person, selectedItem: null, markers: this.peopleMarkers(this.data.cosplayers, person.id), latitude: person.latitude, longitude: person.longitude, scale: 16, presenceExpiryText: this.expiryText(person.expiresAt) })
+    this.relayout(1, { viewMode: 'person', peek: false, selectedId: person.id, selectedPerson: person, selectedItem: null, markers: this.peopleMarkers(this.data.cosplayers, person.id), presenceExpiryText: this.expiryText(person.expiresAt), polylines: [] })
     this.scheduleMapFit(person)
   },
   expiryText(timestamp) { const minutes = Math.max(1, Math.ceil((timestamp - Date.now()) / 60000)); return minutes >= 60 ? `${Math.floor(minutes / 60)} 小时` : `${minutes} 分钟` },
@@ -510,25 +581,168 @@ Page({
     finally { if (!this.disposed) this.setData({ friendBusy: false }) }
   },
   async stopPresence() {
-    if (this.data.presenceBusy) return
+    if (this.data.presenceBusy || this.data.shoutBusy) return
     this.setData({ presenceBusy: true })
-    try { await api.request('presence.off'); this.stopFuzzyFollow(); this.walkPosition = null; this.setData({ ownPresence: null, selectedPerson: null, viewMode: 'browse' }); await this.loadPeople(); wx.showToast({ title: '已从地图隐去', icon: 'success' }) }
+    try { await api.request('presence.off'); this.stopFuzzyFollow(); this.walkPosition = null; ownAvatar.setPresence(this, null); this.setData({ ownPresence: null, selectedPerson: null, viewMode: 'browse' }); await this.loadPeople(); wx.showToast({ title: '已从地图隐去', icon: 'success' }) }
     catch (error) { api.toast(error) }
     finally { if (!this.disposed) this.setData({ presenceBusy: false }) }
   },
-  openShout() { this.setData({ shoutOpen: true }); if (!this.data.ownPresence) wx.showToast({ title: '先开启地图出现，附近同好才能看到你', icon: 'none' }) },
-  closeShout() { this.setData({ shoutOpen: false }) },
-  shoutInput(event) { this.setData({ shoutText: event.detail.value }) },
-  quickShout(event) { const text = event.currentTarget.dataset.text; this.setData({ shoutText: text }); this.publishShout(text) },
-  async publishShout(value) {
+  publicShoutPresence() {
+    const presence = this.data.ownPresence
+    return presence?.active && presence.expiresAt > Date.now() ? presence : null
+  },
+  openShout() {
+    if (this.data.shoutBusy || this.data.shoutOpen) return
+    this.clearShoutEffect()
+    this.finishSearch({ adjustMap: false })
+    this.setData({ shoutOpen: true, shoutPublic: !!this.publicShoutPresence(), shoutKeyboardHeight: 0 })
+    this.projectCombo()
+  },
+  tapShoutAvatar() {
+    if (this.data.shoutOpen && !this.data.shoutBusy) this.tapCombo('❤️')
+  },
+  async chooseShoutVisibility() {
+    if (!this.data.shoutOpen || this.shoutAudienceMenu || this.data.presenceBusy || this.data.shoutBusy) return
+    this.shoutAudienceMenu = true
+    let choice
+    try {
+      const menu = await wx.showActionSheet({ itemList: ['仅自己可见', '附近同好可见'] })
+      choice = menu.tapIndex
+    } catch (_) { return }
+    finally { this.shoutAudienceMenu = false }
+    if (this.disposed || !this.data.shoutOpen || (choice !== 0 && choice !== 1)) return
+    const makePublic = choice === 1
+    if (makePublic === !!this.publicShoutPresence()) return
+    await this.setShoutVisibility(makePublic)
+  },
+  async setShoutVisibility(makePublic) {
+    if (this.data.presenceBusy || this.data.shoutBusy) return
+    this.setData({ presenceBusy: true })
+    try {
+      if (this.fuzzyUpdating) await this.fuzzyUpdatePromise
+      let presence = null
+      if (makePublic) {
+        await api.ensureProfile()
+        if (this.disposed || !this.data.shoutOpen) return
+        const point = await this.chooseShoutPlace()
+        if (this.disposed || !point || !this.data.shoutOpen) return
+        const payload = { ...point, mode: 'place', movementMode: 'stationary', shout: '' }
+        const result = await api.request('presence.set', payload)
+        presence = { ...payload, active: true, expiresAt: result.expiresAt }
+      } else await api.request('presence.off')
+      if (this.disposed) return
+      this.ownPresenceVersion = (this.ownPresenceVersion || 0) + 1
+      this.stopFuzzyFollow()
+      this.walkPosition = presence ? { latitude: presence.latitude, longitude: presence.longitude } : null
+      this.setData({ ownPresence: presence, shoutPublic: makePublic })
+      ownAvatar.setPresence(this, presence)
+      this.resetCombo()
+      if (this.data.shoutOpen) this.projectCombo()
+      if (this.data.feedMode === 'people') this.loadPeople()
+      wx.showToast({ title: makePublic ? '附近同好可见' : '已切换为仅自己可见', icon: 'none' })
+    } catch (error) {
+      if (!this.disposed) api.toast(error)
+    } finally {
+      if (!this.disposed) this.setData({ presenceBusy: false })
+    }
+  },
+  async chooseShoutPlace() {
+    if (api.config.demoMode) return { ...(ownAvatar.position() || this.avatarFallback), place: '地图位置（演示）' }
+    if (this.data.shoutKeyboardHeight) wx.hideKeyboard?.({ fail() {} })
+    this.choosingShoutPlace = true
+    try {
+      const point = await wx.chooseLocation({})
+      return { latitude: point.latitude, longitude: point.longitude, place: point.name || point.address || '选定地点' }
+    } catch (error) {
+      if (!/cancel|取消/i.test(error?.errMsg || '')) wx.showToast({ title: '无法选择地点，请检查定位权限', icon: 'none' })
+      return null
+    } finally { this.choosingShoutPlace = false }
+  },
+  closeShout() {
+    this.resetCombo()
+    if (this.data.shoutKeyboardHeight) wx.hideKeyboard?.({ fail() {} })
+    this.setData({ shoutOpen: false, shoutKeyboardHeight: 0 })
+  },
+  noopTap() {},
+  resetCombo,
+  tapCombo,
+  projectCombo,
+  shoutKeyboardChanged(event) {
+    if (this.data.shoutOpen) this.setData({ shoutKeyboardHeight: Math.max(0, event.detail.height || 0) })
+  },
+  shoutInput(event) { if (!this.data.shoutBusy) this.setData({ shoutText: event.detail.value }) },
+  quickEmoji(event) {
+    if (!this.data.shoutBusy) this.tapCombo(event.currentTarget.dataset.text)
+  },
+  quickShout(event) {
     if (this.data.shoutBusy) return
-    const text = (typeof value === 'string' ? value : this.data.shoutText).trim()
+    const draft = shout.append(this.data.shoutText, event.currentTarget.dataset.text)
+    if (draft === null) {
+      wx.showToast({ title: '喊话框已满，最多 80 字', icon: 'none' })
+      return
+    }
+    this.setData({ shoutText: draft })
+  },
+  async publishShout() {
+    if (!this.data.shoutOpen || this.data.shoutBusy) return
+    const text = this.data.shoutText.trim()
     if (!text) { wx.showToast({ title: '先写一句想说的话', icon: 'none' }); return }
-    if (!this.data.ownPresence) { this.openPresenceSettings(); return }
+    if (text.length > shout.LIMIT) { wx.showToast({ title: '最多可以输入 80 字', icon: 'none' }); return }
+    if (this.data.presenceBusy) { wx.showToast({ title: '等形象停下后再发送', icon: 'none' }); return }
+    const mayPublish = this.data.shoutPublic
     this.setData({ shoutBusy: true })
-    try { await api.request('presence.set', { ...this.data.ownPresence, shout: text }); this.setData({ shoutOpen: false, shoutText: '' }); await this.loadOwnPresence(); wx.showToast({ title: '附近喊话已更新', icon: 'success' }) }
-    catch (error) { api.toast(error) }
+    try {
+      if (mayPublish && this.fuzzyUpdating) await this.fuzzyUpdatePromise
+      if (this.disposed) return
+      const presence = mayPublish && this.publicShoutPresence()
+      if (presence) {
+        const result = await api.request('presence.set', { ...presence, shout: text })
+        if (this.disposed) return
+        this.ownPresenceVersion = (this.ownPresenceVersion || 0) + 1
+        const ownPresence = { ...presence, shout: text, expiresAt: result.expiresAt }
+        const refreshShout = people => people.map(person => person.isMine ? { ...person, shout: text, expiresAt: result.expiresAt } : person)
+        if (this.allCosplayers) this.allCosplayers = refreshShout(this.allCosplayers)
+        this.setData({ ownPresence, cosplayers: refreshShout(this.data.cosplayers) })
+        ownAvatar.setPresence(this, ownPresence)
+      } else {
+        this.privateShout = text
+        ownAvatar.render(this, this.walkPose)
+      }
+      this.setData({ shoutText: '' })
+      this.closeShout()
+      if (!presence) wx.showToast({ title: '仅自己可见', icon: 'none' })
+      this.playShoutEffect(text)
+    } catch (error) { if (!this.disposed) api.toast(error) }
     finally { if (!this.disposed) this.setData({ shoutBusy: false }) }
+  },
+  clearShoutEffect() {
+    this.resetCombo()
+    this.shoutEffectVersion = (this.shoutEffectVersion || 0) + 1
+    clearTimeout(this.shoutEffectTimer)
+    if (!this.disposed && this.data.shoutEffect) {
+      this.setData({ shoutEffect: null })
+      ownAvatar.render(this, this.walkPose)
+    }
+  },
+  async playShoutEffect(text) {
+    this.clearShoutEffect()
+    const version = this.shoutEffectVersion
+    const mode = this.data.feedMode
+    const visible = () => !this.disposed && !this.hidden && this.data.mapVisible && !this.data.mapError
+      && !this.data.shoutOpen && !this.data.dragging && this.data.viewMode === 'browse'
+      && this.data.feedMode === mode && this.shoutEffectVersion === version
+    const marker = mode === 'people' ? this.data.ownMapMarker : this.data.deviceMapMarker
+    if (!marker || !visible()) return
+    const point = await shout.screenPoint(this.map, marker, this.windowWidth, this.windowHeight)
+    if (!point || !visible()) return
+    const head = point.y - marker.height * (marker.anchor?.y ?? .5)
+    const mapBottom = this.windowHeight - this.data.panelHeight - this.data.panelBottom
+    if (point.x < 8 || point.x > this.windowWidth - 8 || head < this.data.topInset || point.y > mapBottom) return
+    const margin = Math.min(114, this.windowWidth / 2)
+    const bubbleX = Math.max(margin, Math.min(point.x, this.windowWidth - margin)) - point.x
+    this.setData({ shoutEffect: { mode, text, x: point.x, y: head - 4, bubbleX, particles: shout.particles(text) } })
+    ownAvatar.render(this, this.walkPose)
+    this.shoutEffectTimer = setTimeout(() => this.clearShoutEffect(), shout.EFFECT_DURATION)
   },
   openPresenceSettings() { navigate('profile', { presence: true }) },
   selectPoint(id) {
@@ -538,79 +752,186 @@ Page({
     this.finishSearch({ adjustMap: false })
     this.drag = null
     wx.hideKeyboard({})
-    this.relayout(1, { viewMode: 'detail', latitude: item.latitude, longitude: item.longitude, scale: 16, selectedId: item.id, selectedItem: item, selectedPerson: null, markers: markersFor(this.data.items, item.id) })
-    this.scheduleMapFit(item)
+    const footprint = item.kind === 'footprint' && item.track ? item.track : null
+    this.relayout(1, {
+      viewMode: 'detail', peek: !!footprint, selectedId: item.id, selectedItem: item, selectedPerson: null,
+      markers: footprint ? footprint.markers : markersFor(this.data.items, item.id),
+      polylines: footprint ? footprint.polyline || [] : [],
+      activeStopIndex: -1
+    })
+    if (footprint) {
+      // 面板正收起，等动画结束后再按真实可见区域取景。
+      this.schedulePanelFit()
+      this.loadTrackRoute(item)
+    } else this.scheduleMapFit(item)
     if (!api.config.demoMode) {
       api.request('content.get', { id }).then(value => { if (!this.disposed && this.data.selectedId === id) this.detailChanged({ detail: api.decorate(value) }) }).catch(error => { if (!this.disposed && this.data.selectedId === id) { this.returnToBrowse(); api.toast(error) } })
     }
   },
+  async loadTrackRoute(item) {
+    if (!item.track?.points?.length) return
+    const { path, stops } = await route.walkingTrack(item.track.points)
+    if (this.disposed || this.data.selectedId !== item.id || this.data.viewMode !== 'detail' || path.length < 2) return
+    const points = stops.length === item.track.points.length ? stops : item.track.points
+    const track = { ...item.track, path, points, markers: api.trackMarkers(points) }
+    const selectedItem = this.data.selectedItem?.id === item.id ? { ...this.data.selectedItem, track } : this.data.selectedItem
+    this.setData({ polylines: [route.polylineOf(path)], selectedItem })
+    if (this.data.activeStopIndex < 0) this.schedulePanelFit()
+  },
+  selectFootprintStop(event) {
+    const item = this.data.selectedItem
+    if (!item || item.kind !== 'footprint' || !item.track) return
+    const index = Number(event.detail.index)
+    if (index < 0) {
+      // 总览：保持当前面板比例，把可见地图区域按整条轨迹铺满。
+      this.setData({ activeStopIndex: -1, markers: item.track.markers })
+      this.schedulePanelFit()
+      return
+    }
+    const points = item.track.points || []
+    const checkpoints = item.checkpoints || []
+    const stop = points[index] || checkpoints[index]
+    if (!stop) return
+    const markers = points.map((point, position) => ({
+      id: position + 1, latitude: point.latitude, longitude: point.longitude,
+      iconPath: position === index ? '/static/map/selected.png' : '/static/map/point.png',
+      width: position === index ? 32 : 20, height: position === index ? 38 : 24,
+      callout: { content: checkpoints[position]?.name || `打卡点 ${position + 1}`, display: position === index ? 'ALWAYS' : 'BYCLICK', color: '#202020', bgColor: '#ffffff', fontSize: 11, padding: 6, borderRadius: 8 }
+    }))
+    this.setData({ activeStopIndex: index, markers })
+    // 单点内容要能直接看到，面板回到中档后等动画结束再按 17 级居中。
+    this.updatePanel(Math.max(this.data.panelHeight, this.targets[1]))
+    this.schedulePanelFit()
+  },
+  // 详情面板高度变化后按新的可见区域重新取景：总览铺满整条轨迹，单点重新居中。
+  panelSettled() {
+    const item = this.data.selectedItem
+    if (this.data.viewMode !== 'detail' || !item || item.kind !== 'footprint' || !item.track) return
+    if (this.data.activeStopIndex >= 0) {
+      const stop = (item.track.points || [])[this.data.activeStopIndex]
+      if (stop) this.centerStop(stop)
+      return
+    }
+    this.fitTrack(item.track.path && item.track.path.length > 1 ? item.track.path : item.track.points)
+  },
+  // 直接量地图和面板在屏幕上的真实位置，避免面板高度变化（含动画）时取景算错可视区。
+  mapArea() {
+    if (typeof wx.createSelectorQuery !== 'function') return Promise.resolve(null)
+    return new Promise(resolve => {
+      const query = wx.createSelectorQuery()
+      query.select('#main-map').boundingClientRect()
+      query.select('.panel').boundingClientRect()
+      query.exec(rects => {
+        const mapRect = rects?.[0]
+        const panelRect = rects?.[1]
+        if (!mapRect || !(mapRect.height > 0)) { resolve(null); return }
+        // 取实测值和 data 里更大的那个：宁可上方多留一点，也不让轨迹被面板盖住。
+        const measured = panelRect ? Math.max(0, mapRect.bottom - panelRect.top) : 0
+        const byData = this.data.panelBottom + this.data.panelHeight
+        resolve({ width: mapRect.width, height: mapRect.height, top: TRACK_TOP_PADDING, bottom: Math.max(measured, byData) })
+      })
+    })
+  },
+  async centerStop(stop) {
+    if (!this.map) return
+    const token = this.fitToken = (this.fitToken || 0) + 1
+    const area = await this.mapArea()
+    if (this.disposed || token !== this.fitToken) return
+    // 单点定位固定到约 17 级：用 ±0.001°（约 220m）的包围盒交给 includePoints 取景。
+    const scale = 17
+    const delta = 0.001
+    const top = area?.top || TRACK_TOP_PADDING
+    const bottom = area?.bottom !== undefined ? area.bottom : this.data.panelBottom + this.data.panelHeight + 12
+    if (area && !(area.height > top + bottom)) return
+    this.map.includePoints({
+      points: [
+        { latitude: stop.latitude - delta, longitude: stop.longitude - delta },
+        { latitude: stop.latitude + delta, longitude: stop.longitude + delta }
+      ],
+      padding: [top, 8, bottom, 8]
+    })
+    const metersPerPixel = 156543.03392 * Math.cos(stop.latitude * Math.PI / 180) / Math.pow(2, scale)
+    const latitude = stop.latitude - ((bottom - top) / 2) * metersPerPixel / EARTH_METERS_PER_DEGREE
+    this.settleView(scale, latitude, stop.longitude, token)
+  },
+  async fitTrack(points) {
+    if (!this.map || !points?.length) return
+    const token = this.fitToken = (this.fitToken || 0) + 1
+    const area = await this.mapArea()
+    if (this.disposed || token !== this.fitToken) return
+    const top = area?.top || TRACK_TOP_PADDING
+    const bottom = area?.bottom !== undefined ? area.bottom : this.data.panelBottom + this.data.panelHeight + 12
+    if (area && !(area.height > top + bottom)) return
+    const sampled = points.length > 60
+      ? points.filter((_, index) => index % Math.ceil(points.length / 60) === 0 || index === points.length - 1)
+      : points
+    // 居中与缩放交给原生地图按实测的可见区域计算；再手算覆盖一旦面板高度取到旧值就会错位。
+    // 也不再把算出来的中心写回 data，避免动画过程中读到的中间值把视野又拉走。
+    this.map.includePoints({ points: sampled, padding: [top, 8, bottom, 8] })
+  },
+  // includePoints 只改原生地图视野，不会更新 data.scale；用户拖动后 props 也没变。
+  // 先写入一个肉眼看不出的偏移再写回目标值，确保原生地图一定重新应用整套视野。
+  applyView(scale, latitude, longitude) {
+    this.setData({ latitude: latitude + 0.000001, longitude, scale: scale + 0.01 }, () => {
+      if (this.disposed) return
+      this.setData({ latitude, longitude, scale })
+    })
+  },
+  // includePoints 在部分机型上对大 padding 处理不一致；这里读取实际缩放，
+  // 若没有达到预期就按计算结果强制修正，保证总览一定铺满可视区域。
+  settleView(scale, latitude, longitude, token) {
+    if (!this.map?.getScale) return
+    const alive = () => !this.disposed && token === this.fitToken && this.data.viewMode === 'detail'
+    setTimeout(() => {
+      if (!alive()) return
+      this.map.getScale({
+        success: result => {
+          if (!alive()) return
+          const actual = result?.scale
+          if (Number.isFinite(actual) && Math.abs(actual - scale) < 0.05) this.setData({ latitude, longitude, scale })
+          else this.applyView(scale, latitude, longitude)
+        },
+        fail: () => { if (alive()) this.applyView(scale, latitude, longitude) }
+      })
+    }, 450)
+  },
   returnToBrowse() {
-    if (this.data.viewMode === 'person') { const person = this.data.selectedPerson; this.relayout(this.panelStop === undefined ? 0 : this.panelStop, { viewMode: 'browse' }); this.setData({ selectedPerson: null, selectedId: 0, markers: this.peopleMarkers(this.data.cosplayers, 0) }); return }
+    if (this.data.viewMode === 'person') { const person = this.data.selectedPerson; this.relayout(this.panelStop === undefined ? 0 : this.panelStop, { viewMode: 'browse', peek: false }); this.setData({ selectedPerson: null, selectedId: 0, markers: this.peopleMarkers(this.data.cosplayers, 0), polylines: [] }); return }
     const item = this.data.selectedItem
     if (!item || this.data.viewMode !== 'detail') return
     clearTimeout(this.mapFitTimer)
-    this.relayout(1, { viewMode: 'browse' })
+    this.relayout(this.panelStop === undefined ? 1 : this.panelStop, { viewMode: 'browse', peek: false })
+    this.setData({ polylines: [], activeStopIndex: -1 })
+    // 足迹详情把地图挪到了轨迹上，返回浏览时还原列表的浏览中心。
+    if (item.kind === 'footprint' && item.track) {
+      this.setData({ markers: this.data.feedMode === 'people' ? this.peopleMarkers(this.data.cosplayers, 0) : markersFor(this.data.items, item.id) })
+      this.scheduleMapFit(this.queryCenter || item)
+    }
     this.resetScroll(`point-${item.id}`)
   },
   scheduleMapFit(item) {
     clearTimeout(this.mapFitTimer)
-    const visibleItems = this.data.feedMode === 'people' ? this.data.cosplayers : this.data.items
-    if (!this.map || this.data.searchFocused || !visibleItems.length) return
+    if (!item || !Number.isFinite(item.latitude) || !Number.isFinite(item.longitude)) return
     this.mapFitTimer = setTimeout(() => {
-      if (this.disposed || !this.map || this.data.dragging) return
-      const points = item ? [
-        { latitude: item.latitude - 0.002, longitude: item.longitude - 0.002 },
-        { latitude: item.latitude + 0.002, longitude: item.longitude + 0.002 }
-      ] : visibleItems.map(point => ({ latitude: point.latitude, longitude: point.longitude }))
-      this.map.includePoints({ points, padding: [this.data.topInset + 20, 32, this.data.panelBottom + this.data.panelHeight + 24, 32] })
+      if (this.disposed || !this.map || this.data.dragging || this.data.searchFocused) return
+      recenterAvatar(this, 'scale', () => item)
     }, 260)
   },
   locate() {
-    if (this.data.locating) return
-    this.setData({ locating: true })
-    if (api.config.demoMode) {
-      const demoLocation = { latitude: 30.6532, longitude: 104.0641 }
-      clearTimeout(this.mapFitTimer)
-      this.queryCenter = demoLocation
-      this.relayout(this.panelStop, {
-        viewMode: 'browse', selectedItem: null, selectedPerson: null, selectedId: 0,
-        latitude: demoLocation.latitude, longitude: demoLocation.longitude, scale: 15,
-        markers: this.data.feedMode === 'people' ? this.peopleMarkers(this.data.cosplayers, 0) : markersFor(this.data.items, 0)
-      })
-      if (this.data.feedMode === 'people') this.loadPeople(); else this.fetchFeed()
-      this.setData({ locating: false, locationGranted: true })
-      wx.showToast({ title: '演示地图已定位到成都春熙路', icon: 'none' })
-      return
-    }
-    wx.getLocation({
-      type: 'gcj02',
-      success: location => {
-        if (this.disposed) return
-        clearTimeout(this.mapFitTimer)
-        this.relayout(this.panelStop, { viewMode: 'browse', selectedItem: null, selectedPerson: null, selectedId: 0, markers: this.data.feedMode === 'people' ? this.peopleMarkers(this.data.cosplayers, 0) : markersFor(this.data.items, 0) })
-        this.setData({ latitude: location.latitude, longitude: location.longitude, scale: 16, locationGranted: true })
-        this.queryCenter = { latitude: location.latitude, longitude: location.longitude }
-        if (this.data.feedMode === 'people') this.loadPeople(); else this.fetchFeed()
-      },
-      fail: error => {
-        if (this.disposed) return
-        if (api.config.demoMode) {
-          const demoLocation = { latitude: 30.6532, longitude: 104.0641 }
-          this.relayout(this.panelStop, { viewMode: 'browse', selectedItem: null, selectedPerson: null, selectedId: 0, markers: this.data.feedMode === 'people' ? this.peopleMarkers(this.data.cosplayers, 0) : markersFor(this.data.items, 0) })
-          this.setData({ latitude: demoLocation.latitude, longitude: demoLocation.longitude, scale: 16, locationGranted: true })
-          this.queryCenter = demoLocation
-          wx.showToast({ title: '演示模式：已定位到春熙路', icon: 'none' })
-          return
-        }
-        const denied = /auth deny|auth denied|authorize/i.test(error.errMsg || '')
-        if (denied) {
-          wx.showModal({ title: '定位未开启', content: '你仍可浏览地图，也可以前往设置允许位置权限。', confirmText: '去设置', success: result => { if (result.confirm) wx.openSetting({}) } })
-        } else wx.showToast({ title: '定位暂不可用，请检查系统定位或稍后重试', icon: 'none' })
-      },
-      complete: () => { if (!this.disposed) this.setData({ locating: false }) }
+    this.clearShoutEffect()
+    clearTimeout(this.mapFitTimer)
+    clearTimeout(this.panelFitTimer)
+    this.fitToken = (this.fitToken || 0) + 1
+    if (this.data.feedMode === 'posts') { this.locateDevice(true); return }
+    recenterAvatar(this, 'scale', ownAvatar.position, () => wx.showToast({ title: '暂时无法回中，请重试', icon: 'none' }))
+  },
+  locateDevice(showError) {
+    ownAvatar.locateDevice(this, 'scale', {
+      current: () => this.data.feedMode === 'posts' && this.data.viewMode === 'browse',
+      showError
     })
   },
-  mapFailed() { this.setData({ mapError: true }) },
+  mapFailed() { this.clearShoutEffect(); this.setData({ mapError: true }) },
   mapUpdated() { if (this.data.mapError) this.setData({ mapError: false }) },
   retryMap() { this.setData({ mapError: false, mapVisible: false }, () => { if (!this.disposed) this.setData({ mapVisible: true }, () => { this.map = wx.createMapContext('main-map', this); this.scheduleMapFit(this.data.selectedItem) }) }) },
   assignMarkers(items) {
@@ -632,12 +953,33 @@ Page({
       if (this.data.feedMode !== 'posts') { this.setData({ items, cursor: result.cursor }); return }
       this.setData({ items, cursor: result.cursor, selectedItem, selectedId: selectedItem?.id || 0, viewMode: selectedItem ? this.data.viewMode : 'browse', markers: markersFor(items, selectedItem?.id || 0), areaDirty: false })
       if (!append) { this.resetScroll(); this.scheduleMapFit() }
+      this.loadFeedTracks(version)
     } catch (error) { if (!this.disposed && version === this.feedVersion) this.setData({ dataError: error.message }) }
     finally { if (!this.disposed && version === this.feedVersion) this.setData({ loading: false }) }
   },
   reload() { if (this.data.feedMode === 'people') this.loadPeople(); else this.fetchFeed() },
+  async loadFeedTracks(version) {
+    if (!this.data.items.some(item => item.kind === 'footprint')) return
+    const items = await api.withTracks(this.data.items)
+    if (this.disposed || version !== this.feedVersion) return
+    this.posts = items
+    this.setData({ items, selectedItem: items.find(row => row.id === this.data.selectedId) || this.data.selectedItem })
+  },
   loadMore() { if (this.data.feedMode === 'posts') this.fetchFeed(true) },
+  changeMapTilt,
+  acceptMapAvatarArt: ownAvatar.acceptMapAvatarArt,
+  refreshMapAvatar() {
+    if (this.data.shoutOpen) this.resetCombo()
+    ownAvatar.render(this, this.walkPose)
+  },
+  toggleMapTilt,
   regionChanged(event) {
+    syncMapTilt.call(this, event)
+    const cause = event.detail?.causedBy || event.causedBy
+    const phase = event.detail?.type || event.type
+    if (['gesture', 'drag', 'scale'].includes(cause)) this.mapGestureMoved = true
+    if (phase === 'begin') this.clearShoutEffect()
+    if (phase === 'end' && this.data.shoutOpen) this.projectCombo()
     if (api.config.demoMode || (event.type !== 'end' && event.detail?.type !== 'end') || (event.causedBy !== 'gesture' && event.detail?.causedBy !== 'gesture')) return
     this.map?.getCenterLocation({ success: center => { this.queryCenter = { latitude: center.latitude, longitude: center.longitude }; if (!this.disposed) this.setData({ areaDirty: true }) } })
   },
@@ -645,11 +987,13 @@ Page({
     const value = event.detail
     const items = this.data.items.map(row => row.id === value.id ? { ...row, ...value, markerId: row.markerId } : row)
     const selectedItem = items.find(row => row.id === this.data.selectedId)
-    this.setData({ items, selectedItem, markers: markersFor(items, this.data.selectedId) })
+    const footprint = selectedItem?.kind === 'footprint' && selectedItem.track ? selectedItem.track : null
+    const markers = footprint ? (this.data.activeStopIndex >= 0 ? this.data.markers : footprint.markers) : markersFor(items, this.data.selectedId)
+    this.setData({ items, selectedItem, markers, polylines: footprint ? this.data.polylines : [] })
   },
   detailRemoved() {
     const items = this.data.items.filter(row => row.id !== this.data.selectedId)
-    this.relayout(1, { items, viewMode: 'browse', selectedItem: null, selectedId: 0, markers: markersFor(items, 0) })
+    this.relayout(1, { items, viewMode: 'browse', selectedItem: null, selectedId: 0, markers: markersFor(items, 0), polylines: [], activeStopIndex: -1 })
   },
   async openShared(id) {
     const version = this.feedVersion = (this.feedVersion || 0) + 1

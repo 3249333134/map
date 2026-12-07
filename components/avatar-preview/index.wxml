@@ -1,16 +1,52 @@
 <view wx:if="{{open}}" class="preview-overlay">
-  <canvas type="2d" id="scenery" class="scenery" />
-  <image wx:if="{{backgroundPath}}" class="scene-background" src="{{backgroundPath}}" mode="scaleToFill" />
-  <view class="preview-toolbar" style="top: {{top}}px;">
-    <button bindtap="close" aria-label="关闭预览">×</button>
-    <text>{{current + 1}} / {{frames.length}}</text>
-    <button bindtap="randomize">换背景</button>
+  <canvas type="2d" id="palette-sampler" class="palette-sampler" />
+  <view class="preview-toolbar">
+    <button class="preview-control" bindtap="close" aria-label="关闭预览">×</button>
+    <text wx:if="{{(entry.modelEngine === 'blender' && !entry.referenceViews && !(candidateView && referenceCandidate && pending)) || (candidateView && modelCandidatePath)}}">Blender 3D</text>
+    <text wx:elif="{{action === 'base' || basePending}}">形象预览</text>
+    <text wx:elif="{{entry.referenceViews && playFrames.length > 1}}">第 {{current + 1}} / {{playFrames.length}} 帧</text>
+    <text wx:else>动作预览</text>
+    <button class="preview-control" bindtap="randomize">换背景</button>
   </view>
-  <swiper class="sprite-swiper" current="{{current}}" autoplay="{{frames.length > 1}}" interval="450" duration="0" circular bindchange="change">
-    <swiper-item wx:for="{{frames}}" wx:key="*this">
-      <view class="sprite-stage"><image src="{{item}}" mode="aspectFit" binderror="imageFailed" /></view>
+  <view class="action-tabs">
+    <button wx:for="{{actions}}" wx:key="id" class="action-tab {{action === item.id ? 'action-tab-active' : ''}}" data-action="{{item.id}}" aria-pressed="{{action === item.id}}" disabled="{{(busy || (pending && !referenceCandidate)) && action !== item.id}}" bindtap="selectAction">{{item.label}}</button>
+  </view>
+  <view class="character-stage" style="{{stageTheme}}">
+  <voxel-avatar wx:if="{{!basePending && ((candidateView && modelCandidatePath) || (!entry.referenceViews && entry.modelPath && !(candidateView && pending && referenceCandidate) && (entry.modelEngine === 'blender' || action === 'base')))}}" class="sprite-swiper preview-model" model-path="{{(candidateView && modelCandidatePath) || entry.modelPath}}" motion="{{action}}" />
+  <swiper wx:else class="sprite-swiper" current="{{current}}" autoplay="{{playing && playFrames.length > 1 && action !== 'base'}}" interval="{{action === 'walk' ? 130 : 200}}" duration="0" circular bindchange="change">
+    <swiper-item wx:for="{{playFrames}}" wx:key="*this">
+      <view class="sprite-stage"><image class="sprite-image {{entry.referenceViews || (candidateView && referenceCandidate && pending) ? 'reference-sprite' : ''}}" src="{{item}}" mode="aspectFit" binderror="imageFailed" /></view>
     </swiper-item>
   </swiper>
-  <text class="scene-name">{{sceneName}}</text>
-  <view wx:if="{{imageError}}" class="preview-error">角色图片加载失败，请关闭预览后重新打开</view>
+  <text wx:if="{{entry.referenceViews && action === 'base' && !candidateView}}" class="stage-hint">左右滑动查看造型</text>
+  </view>
+  <view class="action-panel">
+    <view wx:if="{{entry.referenceViews && action !== 'base' && playFrames.length > 1}}" class="action-row">
+      <button class="preview-control" bindtap="togglePlayback">{{playing ? '暂停' : '播放'}}</button>
+      <button class="preview-control" bindtap="nextMapFrame" disabled="{{playing}}">下一帧</button>
+    </view>
+    <text wx:if="{{missing && !entry.referenceViews && entry.modelEngine !== 'blender'}}" class="action-status">{{action === 'base' ? '形象图待生成' : '动作待生成'}}</text>
+    <view wx:if="{{error || imageError}}" class="preview-error" aria-role="alert">{{error || '角色图片加载失败，请重新打开预览'}}</view>
+    <block wx:if="{{pending}}">
+      <view class="action-row">
+        <button class="preview-control {{!candidateView ? 'action-tab-active' : ''}}" data-version="old" bindtap="compare" disabled="{{busy}}">{{modelCandidatePath ? (entry.modelPath ? '原 3D 模型' : '原形象图') : basePending ? '旧版形象' : action === 'mapViews' ? '原视角' : '原动作'}}</button>
+        <button class="preview-control {{candidateView ? 'action-tab-active' : ''}}" data-version="new" bindtap="compare" disabled="{{busy}}">{{modelCandidatePath ? (candidateModelStyle === 'papercraft' ? '新版折纸模型' : '新版 3D 模型') : basePending ? '形象图' : action === 'mapViews' ? '新视角' : '新动作'}}</button>
+      </view>
+      <view class="action-row">
+        <button class="preview-control" bindtap="discard" disabled="{{busy}}">放弃修改</button>
+        <button class="preview-control action-confirm" bindtap="confirm" loading="{{busy}}" disabled="{{busy || (candidateView && imageError)}}">{{modelCandidatePath ? '保存 3D 模型' : basePending ? '确认形象图' : referenceCandidate ? '采用清晰四视角' : action === 'mapViews' ? '确认保存视角' : '确认替换'}}</button>
+      </view>
+    </block>
+    <button wx:elif="{{entry.id && !entry.baseImage}}" class="preview-control action-confirm" bindtap="generateLegacyBase" loading="{{busy}}" disabled="{{busy}}">{{busy ? '正在生成形象图' : '生成形象图'}}</button>
+    <block wx:elif="{{entry.id && action === 'base'}}">
+      <view class="action-row">
+        <button class="preview-control" bindtap="useLocalAvatar" disabled="{{busy}}">用于本机地图</button>
+        <button wx:if="{{entry.referenceViews}}" class="preview-control action-confirm" data-kind="reference" bindtap="generateMapViews" loading="{{busy && viewProgress}}" disabled="{{busy}}">更新动作</button>
+      </view>
+      <button wx:if="{{entry.modelPath && !entry.referenceViews && !entry.frames.length}}" class="preview-control action-confirm" bindtap="completeActions" loading="{{busy && !modelGeneration}}" disabled="{{busy}}">生成地图动作</button>
+    </block>
+    <block wx:elif="{{entry.modelEngine === 'blender' || entry.referenceViews}}" />
+    <button wx:elif="{{entry.id && !entry.frames.length}}" class="preview-control action-confirm" bindtap="completeActions" loading="{{busy}}" disabled="{{busy}}">{{busy ? '正在生成动作' : '继续生成四组动作'}}</button>
+    <button wx:elif="{{entry.id && action !== 'base'}}" class="preview-control action-confirm" bindtap="editAction" loading="{{busy}}" disabled="{{busy}}">{{busy ? '正在生成动作' : '修改动作'}}</button>
+  </view>
 </view>

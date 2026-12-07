@@ -1,7 +1,8 @@
 const api = require('../../utils/api')
-const config = require('../../config/cloud')
 const { navigate } = require('../../utils/navigation')
 const library = require('../../utils/avatar-library')
+const { previewBackground } = require('../../utils/avatar-preview-theme')
+const generation = require('../../utils/avatar-generation')
 
 const styles = [
   { id: 'adventure', name: '热血冒险', hint: '海贼王式的热血冒险感', color: '#f5a14b' },
@@ -9,14 +10,74 @@ const styles = [
   { id: 'fantasy', name: '幻想旅者', hint: '原神式的幻想旅者感', color: '#69b7a3' }
 ]
 
+// 参考图以 base64 随请求上传，服务端限制 7MB 字符且整体请求体不超过 8MB，
+// 这里留足余量：超限的图片先缩尺寸，再逐级降低质量。
+const REFERENCE_LIMIT = 2.5 * 1024 * 1024
+const REFERENCE_SIDES = [1024, 768, 512]
+const REFERENCE_QUALITIES = [82, 70, 58]
+
+function imageInfo(src) {
+  return new Promise((resolve, reject) => wx.getImageInfo({ src, success: resolve, fail: reject }))
+}
+
+function compressImage(options) {
+  return new Promise((resolve, reject) => wx.compressImage({ ...options, success: result => resolve(result.tempFilePath), fail: reject }))
+}
+
+function readBase64(filePath) {
+  return new Promise((resolve, reject) => wx.getFileSystemManager().readFile({
+    filePath, encoding: 'base64', success: result => resolve(result.data), fail: reject
+  }))
+}
+
+async function buildReference(src) {
+  const info = await imageInfo(src)
+  const longest = Math.max(info.width || 0, info.height || 0)
+  const ratio = info.width && info.height ? info.height / info.width : 0
+  for (const side of REFERENCE_SIDES) {
+    for (const quality of REFERENCE_QUALITIES) {
+      const options = { src, quality }
+      if (longest > side) {
+        options.compressedWidth = Math.round(info.width * (side / longest))
+        options.compressedHeight = Math.round(info.width * (side / longest) * ratio)
+      }
+      let compressed
+      try { compressed = await compressImage(options) } catch (_) { continue }
+      const base64 = await readBase64(compressed)
+      if (base64.length <= REFERENCE_LIMIT) {
+        const mime = compressed.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
+        return { path: compressed, dataUrl: `data:${mime};base64,${base64}` }
+      }
+    }
+  }
+  return null
+}
+
 Page({
   data: {
-    server: config.avatarServer || 'http://127.0.0.1:8765', styles,
+    styles, entry: null, baseCandidate: '', modelCandidate: '',
     style: 'fantasy', franchise: '', character: '', prompt: '', referencePath: '',
-    frames: [], avatarName: '', frameIndex: 0, previewOpen: false, generating: false, saving: false, error: ''
+    frames: [], avatarName: '', frameIndex: 0, previewOpen: false, generating: false, saving: false, error: '', footerHeight: 80, keyboardOpen: false
   },
   onLoad() { this.loadProfile() },
-  onUnload() { this.disposed = true; clearInterval(this.frameTimer) },
+  onReady() { this.measureFooter() },
+  onResize() { this.measureFooter() },
+  measureFooter() {
+    wx.nextTick(() => {
+      if (this.disposed) return
+      this.createSelectorQuery().select('.footer').boundingClientRect(rect => {
+        if (!this.disposed && rect) this.setData({ footerHeight: Math.ceil(rect.height) + 16 })
+      }).exec()
+    })
+  },
+  keyboardChanged(event) {
+    this.setData({ keyboardOpen: event.detail.height > 0 }, () => this.measureFooter())
+  },
+  onUnload() {
+    this.disposed = true
+    clearInterval(this.frameTimer)
+    if (!this.savingBase) this.dropBaseCandidate()
+  },
   async loadProfile() {
     try { this.profile = await api.request('user.me') }
     catch (error) { if (!this.disposed) this.setData({ error: error.message }) }
@@ -29,72 +90,95 @@ Page({
   async chooseReference() {
     try {
       const result = await wx.chooseMedia({ count: 1, mediaType: ['image'], sizeType: ['compressed'] })
-      const file = result.tempFiles[0]
-      const compressed = await new Promise((resolve, reject) => wx.compressImage({ src: file.tempFilePath, quality: 82, success: resolve, fail: reject }))
-      const base64 = await new Promise((resolve, reject) => wx.getFileSystemManager().readFile({
-        filePath: compressed.tempFilePath, encoding: 'base64', success: result => resolve(result.data), fail: reject
-      }))
-      const mime = compressed.tempFilePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
-      this.setData({ referencePath: file.tempFilePath, referenceDataUrl: `data:${mime};base64,${base64}`, error: '' })
+      const picked = result.tempFiles[0].tempFilePath
+      const reference = await buildReference(picked)
+      if (!reference) {
+        this.setData({ referencePath: '', referenceDataUrl: '' })
+        wx.showToast({ title: '参考图太大，请换一张照片', icon: 'none' })
+        return
+      }
+      this.setData({ referencePath: picked, referenceDataUrl: reference.dataUrl, error: '' })
     } catch (_) { wx.showToast({ title: '未选择图片', icon: 'none' }) }
   },
   removeReference() { this.setData({ referencePath: '', referenceDataUrl: '' }) },
-  generate() {
-    if (this.data.generating || this.data.saving) return
-    this.libraryEntry = null
-    this.setData({ generating: true, error: '', frames: [], frameIndex: 0 })
-    clearInterval(this.frameTimer)
-    wx.request({
-      url: `${this.data.server}/generate-anime`, method: 'POST',
-      header: { 'Content-Type': 'application/json' },
-      data: { style: this.data.style, franchise: this.data.franchise, character: this.data.character, prompt: this.data.prompt, reference: this.data.referenceDataUrl || '' },
-      timeout: 240000,
-      success: result => {
-        if (result.statusCode !== 200 || !result.data?.frames?.length) {
-          this.finishError(result.statusCode === 503
-            ? '生成服务还没有配置 Agnes AI API 密钥。请在项目根目录的 .env.local 配置 AGNES_API_KEY 后重启服务。'
-            : (result.data?.error || '生成失败，请检查图像 API 配置、网络和额度后重试'))
-          return
-        }
-        const frames = result.data.frames
-        Promise.all(frames.map((data, index) => new Promise((resolve, reject) => {
-          const filePath = `${wx.env.USER_DATA_PATH}/anime-sprite-${Date.now()}-${index}.png`
-          wx.getFileSystemManager().writeFile({ filePath, data, encoding: 'base64', success: () => resolve(filePath), fail: reject })
-        }))).then(async paths => {
-          if (this.disposed) return
-          const name = this.data.avatarName.trim() || this.data.character.trim() || '新形象'
-          this.libraryEntry = await library.add(paths, name)
-          if (this.disposed) return
-          paths = this.libraryEntry.frames
-          this.setData({ avatarName: name })
-          this.setData({ frames: paths, frameIndex: 0, generating: false })
-          this.frameTimer = setInterval(() => this.setData({ frameIndex: (this.data.frameIndex + 1) % paths.length }), 500)
-        }).catch(() => this.finishError('形象保存失败，请检查本机存储空间后重试'))
-      },
-      fail: error => {
-        const message = error?.errMsg || ''
-        if (/domain|域名|https|ssl|certificate/i.test(message)) {
-          this.finishError('生成服务地址被微信拦截。模拟器需关闭本地项目的域名校验后重新编译，真机需使用已配置的 HTTPS 服务。')
-        } else if (/timeout|timed out|超时/i.test(message)) {
-          this.finishError('等待形象生成超时。请稍后重试，或检查本机生成服务与 Agnes AI 的网络连接。')
-        } else {
-          this.finishError(`连接不到生成服务（${this.data.server}）。如果在模拟器中，请确认电脑上的生成服务正在运行（npm run avatar-server）。`)
-        }
-      }
-    })
+  async generate(event) {
+    if (this.data.generating || this.data.saving || this.data.previewOpen) return
+    const { style, franchise, character, prompt, referenceDataUrl } = this.data
+    const modelKind = event?.currentTarget?.dataset?.kind || 'mesh'
+    this.setData({ generating: true, error: '', modelGeneration: modelKind })
+    try {
+      const { base, modelPath, modelResolution, surfaceRevision, modelEngine, previewPalette } = await generation.stageModel({
+        style, franchise, character, prompt, reference: referenceDataUrl || '', modelKind
+      })
+      if (this.disposed) { library.removeFiles([base, modelPath]); return }
+      const name = this.data.avatarName.trim() || character.trim().slice(0, 20) || '新形象'
+      this.dropBaseCandidate()
+      this.baseTheme = style
+      this.candidateModelSpec = { modelResolution, modelSurfaceRevision: surfaceRevision, modelEngine, previewPalette }
+      this.setData({ baseCandidate: base, modelCandidate: modelPath, avatarName: name, stageTheme: previewBackground(previewPalette) })
+      wx.pageScrollTo({ scrollTop: 0, duration: 180 })
+    } catch (error) {
+      if (!this.disposed) this.setData({ error: error.message || '形象保存失败，请重试' })
+    } finally {
+      if (!this.disposed) this.setData({ generating: false, modelGeneration: '' }, () => this.measureFooter())
+    }
   },
-  finishError(message) { if (!this.disposed) this.setData({ generating: false, error: message }) },
-  previewImage() { if (this.data.frames.length) this.setData({ previewOpen: true }) },
+  dropBaseCandidate() {
+    const paths = [this.data.baseCandidate, this.data.modelCandidate].filter(Boolean)
+    if (paths.length) library.removeFiles(paths)
+  },
+  async confirmBase() {
+    if (this.data.generating || this.data.saving || !this.data.baseCandidate || !this.data.modelCandidate) return
+    this.savingBase = true
+    this.setData({ generating: true, error: '' })
+    try {
+      const entry = await library.saveBase(this.data.baseCandidate, {
+        name: this.data.avatarName, theme: this.baseTheme, modelSource: this.data.modelCandidate, ...this.candidateModelSpec
+      })
+      this.dropBaseCandidate()
+      if (this.disposed) return
+      this.setData({ baseCandidate: '', modelCandidate: '' })
+      this.showEntry(entry)
+      library.selectMapEntry(entry)
+      wx.showToast?.({ title: '已设为本机地图形象', icon: 'none' })
+    } catch (error) {
+      if (!this.disposed) this.setData({ error: error.message || '3D 模型保存失败，请重试' })
+    } finally {
+      this.savingBase = false
+      if (!this.disposed) this.setData({ generating: false }, () => this.measureFooter())
+      else this.dropBaseCandidate()
+    }
+  },
+  async retryActions() {
+    const { entry, generating } = this.data
+    if (generating || !entry?.baseImage || entry.frames.length) return
+    this.setData({ generating: true, error: '' })
+    try {
+      const completed = await generation.complete(entry)
+      if (!this.disposed) this.showEntry(completed)
+    } catch (error) {
+      if (!this.disposed) this.setData({ error: error.message || '动作生成失败，请重试' })
+    } finally {
+      if (!this.disposed) this.setData({ generating: false }, () => this.measureFooter())
+    }
+  },
+  showEntry(entry) {
+    clearInterval(this.frameTimer)
+    const frames = entry.actions.idle || entry.frames
+    this.setData({ entry, frames, frameIndex: 0, stageTheme: previewBackground(entry.previewPalette) })
+    if (frames.length > 1) this.frameTimer = setInterval(() => this.setData({ frameIndex: (this.data.frameIndex + 1) % frames.length }), 500)
+  },
+  actionSaved(event) { this.showEntry(event.detail.entry) },
+  previewImage() { if (this.data.entry && !this.data.baseCandidate && !this.data.generating) this.setData({ previewOpen: true }) },
   closePreview() { this.setData({ previewOpen: false }) },
   async save() {
-    if (this.data.saving || !this.data.frames.length) return
+    if (this.data.saving || this.data.generating || !this.data.frames.length) return
     this.setData({ saving: true, error: '' })
     try {
       const profile = this.profile || await api.request('user.me')
       if (!profile?.nickname) throw new Error('请先在“我的”填写昵称')
-      if (!this.libraryEntry) this.libraryEntry = await library.add(this.data.frames, this.data.avatarName)
-      library.rename(this.libraryEntry.id, this.data.avatarName)
-      await library.activate(this.libraryEntry, profile)
+      library.rename(this.data.entry.id, this.data.avatarName)
+      await library.activate(this.data.entry, profile)
       wx.showToast({ title: '动漫形象已保存', icon: 'none' })
       setTimeout(() => { if (getCurrentPages().length > 1) wx.navigateBack(); else navigate('profile') }, 500)
     } catch (error) { if (!this.disposed) this.setData({ error: error.message }) }

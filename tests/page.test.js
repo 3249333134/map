@@ -12,6 +12,67 @@ function page() {
   instance.onLoad()
   return instance
 }
+test('首页初始使用街区缩放，刷新列表不自动重设地图比例', () => {
+  const instance = page()
+  assert.equal(instance.data.scale, 18)
+  instance.setData({ scale: 19 })
+  instance.scheduleMapFit()
+  assert.equal(instance.data.scale, 19)
+  assert.equal(instance.mapFitTimer, undefined)
+})
+test('附近动态用手机坐标回中，切回 Cos 后不会应用迟到的手机位置', () => {
+  const instance = page()
+  let location
+  const previousGetLocation = wx.getLocation
+  const originalApp = global.getApp
+  const globalData = {}
+  global.getApp = () => ({ globalData })
+  wx.getLocation = options => { location = options }
+  instance.fetchFeed = () => {}
+  instance.loadPeople = () => {}
+  instance.map = { getScale: ({ success }) => success({ scale: 19.25 }) }
+  try {
+    instance.switchToPosts()
+    assert.equal(location.type, 'gcj02')
+    location.success({ latitude: 30.65, longitude: 104.08 })
+    assert.equal(instance.data.deviceMapMarker.latitude, 30.65)
+    assert.equal(instance.data.deviceMapMarker.longitude, 104.08)
+    assert.equal(instance.data.longitude, 104.08)
+    assert.equal(instance.data.scale, 19.25)
+    instance.locate()
+    const lateLocation = location
+    instance.map = null
+    instance.switchToPeople()
+    lateLocation.success({ latitude: 30.65, longitude: 104.09 })
+    assert.equal(instance.data.longitude, 104.08)
+  } finally {
+    wx.getLocation = previousGetLocation
+    global.getApp = originalApp
+  }
+})
+
+test('未上图时点击附近 Cos 地图只移动本机形象，动态页点击地图不会移动形象', async () => {
+  const instance = page()
+  const avatar = require('../utils/own-map-avatar')
+  const originalApp = global.getApp
+  const originalToast = wx.showToast
+  const globalData = {}
+  global.getApp = () => ({ globalData })
+  wx.showToast = () => {}
+  instance.animateOwnMarker = async () => {}
+  try {
+    avatar.setPresence(instance, null)
+    await instance.mapTap({ detail: { latitude: 30.652, longitude: 104.065 } })
+    assert.deepEqual(avatar.position(), { latitude: 30.652, longitude: 104.065 })
+    assert.equal(instance.data.ownPresence, null)
+    instance.setData({ feedMode: 'posts' })
+    await instance.mapTap({ detail: { latitude: 30.653, longitude: 104.066 } })
+    assert.deepEqual(avatar.position(), { latitude: 30.652, longitude: 104.065 })
+  } finally {
+    global.getApp = originalApp
+    wx.showToast = originalToast
+  }
+})
 test('页面初始化、搜索和分类组合筛选', () => {
   const instance = page()
   assert.equal(instance.data.panelHeight, 403)
@@ -25,26 +86,30 @@ test('页面初始化、搜索和分类组合筛选', () => {
   instance.search({ detail: { value: '不存在的地点' } })
   assert.equal(instance.data.items.length, 0)
 })
-test('条目一次点击打开完整内容，详情不受收起按钮影响', () => {
+test('条目一次点击打开完整内容，保留地图缩放，详情不受收起按钮影响', async () => {
   const instance = page()
+  instance.map = { getScale: ({ success }) => success({ scale: 19.25 }) }
   instance.selectItem({ currentTarget: { dataset: { id: 3 } } })
-  assert.equal(instance.data.latitude, 30.6587)
   assert.equal(instance.data.panelHeight, 403)
   assert.equal(instance.data.selectedItem.id, 3)
   assert.equal(instance.data.collapsed, false)
   assert.equal(instance.data.viewMode, 'detail')
   instance.togglePanel()
   assert.equal(instance.data.panelHeight, 403)
+  await new Promise(resolve => setTimeout(resolve, 280))
+  assert.equal(instance.data.scale, 19.25)
+  assert.equal(instance.data.longitude, 104.055)
+  assert.ok(instance.data.latitude < 30.6587)
 })
 test('拖动限制高度，取消时吸附并清理手势', () => {
   const instance = page()
   instance.dragStart({ touches: [{ clientY: 450 }] })
   instance.dragMove({ touches: [{ clientY: -900 }] })
-  assert.equal(instance.data.panelHeight, 403)
+  assert.equal(instance.data.panelHeight, 549)
   instance.dragCancel()
   assert.equal(instance.data.dragging, false)
   assert.equal(instance.drag, null)
-  assert.equal(instance.data.panelHeight, 403)
+  assert.equal(instance.data.panelHeight, 549)
 })
 test('无安全区和小屏幕时，底栏与面板按可用高度计算', () => {
   try {
@@ -52,7 +117,7 @@ test('无安全区和小屏幕时，底栏与面板按可用高度计算', () =>
     const instance = page()
     assert.equal(instance.data.safeBottom, 0)
     assert.equal(instance.data.bottomBarHeight, 48)
-    assert.deepEqual(instance.targets, [84, 286])
+    assert.deepEqual(instance.targets, [84, 286, 390])
     assert.equal(instance.data.panelHeight, 286)
     assert.equal(instance.targets[0], 84, '收起后容纳 28px 把手区、44px 搜索框和 12px 间距')
     instance.togglePanel()
@@ -63,6 +128,22 @@ test('无安全区和小屏幕时，底栏与面板按可用高度计算', () =>
     assert.equal(instance.data.panelHeight, 84)
   } finally { wx.getWindowInfo = () => defaultWindow }
 })
+test('面板按钮循环三档，尺寸变化保留大列表档位', () => {
+  const instance = page()
+  instance.cyclePanel()
+  assert.equal(instance.data.panelHeight, 549)
+  assert.equal(instance.data.panelExpanded, true)
+  instance.onResize()
+  assert.equal(instance.data.panelHeight, 549)
+  instance.cyclePanel()
+  assert.equal(instance.data.panelHeight, 84)
+  assert.equal(instance.data.collapsed, true)
+  instance.cyclePanel()
+  assert.equal(instance.data.panelHeight, 403)
+  assert.equal(instance.data.collapsed, false)
+  assert.equal(instance.data.panelExpanded, false)
+})
+
 test('收起后慢速上拖可展开，拖完不会被按钮的误触立即收起', () => {
   const instance = page()
   instance.togglePanel()
@@ -336,5 +417,63 @@ test('连续拖动与切换列表不重新取景，打字期间不自动缩放�
   assert.equal(frames.length, 2)
   assert.equal(instance.data.viewMode, 'browse')
   assert.equal(instance.data.collapsed, false)
+  instance.onUnload()
+})
+
+test('卡片作者信息栏只把地点置于地图中央，不打开详情', async () => {
+  const instance = page()
+  instance.map = { getScale: ({ success }) => success({ scale: 18 }) }
+  instance.focusPost({ currentTarget: { dataset: { id: 3 } } })
+  assert.equal(instance.data.viewMode, 'browse')
+  assert.equal(instance.data.selectedId, 3)
+  await new Promise(resolve => setTimeout(resolve, 280))
+  assert.equal(instance.data.longitude, 104.0550)
+  assert.ok(instance.data.latitude < 30.6587, '地点应落在面板上方的可见地图区域')
+  instance.onUnload()
+})
+
+test('左右滑动切换附近 Cos 与附近动态，分类栏与纵向滑动不误触发', () => {
+  const instance = page()
+  instance.fetchFeed = () => {}
+  instance.loadPeople = () => {}
+  const swipe = (fromX, toX, fromY, toY) => {
+    instance.swipeStart({ touches: [{ clientX: fromX, clientY: fromY }] })
+    instance.swipeEnd({ changedTouches: [{ clientX: toX, clientY: toY }] })
+  }
+  assert.equal(instance.data.feedMode, 'people')
+  swipe(280, 120, 400, 402)
+  assert.equal(instance.data.feedMode, 'posts')
+  swipe(120, 280, 400, 401)
+  assert.equal(instance.data.feedMode, 'people')
+  swipe(280, 250, 400, 620)
+  assert.equal(instance.data.feedMode, 'people', '纵向滑动不应切换')
+  swipe(280, 250, 400, 400)
+  assert.equal(instance.data.feedMode, 'people', '位移过小不应切换')
+  instance.onUnload()
+})
+
+test('内容区滑动：分类间切换，全部右滑到附近 Cos，附近 Cos 左滑到附近动态', () => {
+  const instance = page()
+  instance.fetchFeed = () => {}
+  instance.loadPeople = () => {}
+  instance.setData({ feedMode: 'posts', activeCategory: '日常' })
+  const swipe = (fromX, toX, fromY, toY) => {
+    instance.categorySwipeStart({ touches: [{ clientX: fromX, clientY: fromY }] })
+    instance.categorySwipeEnd({ changedTouches: [{ clientX: toX, clientY: toY }] })
+  }
+  swipe(280, 120, 400, 401)
+  assert.equal(instance.data.activeCategory, '散步')
+  swipe(120, 280, 400, 400)
+  assert.equal(instance.data.activeCategory, '日常')
+  swipe(120, 280, 400, 400)
+  assert.equal(instance.data.activeCategory, '全部')
+  swipe(120, 280, 400, 400)
+  assert.equal(instance.data.feedMode, 'people', '全部继续右滑应切到附近 Cos')
+  swipe(280, 120, 400, 400)
+  assert.equal(instance.data.feedMode, 'posts', '附近 Cos 左滑应切到附近动态')
+  instance.setData({ activeCategory: '全部' })
+  swipe(280, 120, 400, 620)
+  assert.equal(instance.data.feedMode, 'posts', '纵向滑动不应切换')
+  assert.equal(instance.data.activeCategory, '全部', '纵向滑动不应切换分类')
   instance.onUnload()
 })

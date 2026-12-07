@@ -1,9 +1,9 @@
-// 收起时仅容纳把手、搜索框和间距；展开档位保留地图视野。
+// 地图档保留搜索入口，普通浏览与大列表分别占可用高度的 55% 和 75%。
 const LAYOUT = { footer: 48, handle: 28, search: 44, gap: 12, reveal: 16, hide: 8 }
 LAYOUT.compact = LAYOUT.handle + LAYOUT.search + LAYOUT.gap
 function stops(height) {
   const expanded = Math.round(height * 0.55)
-  return [Math.min(LAYOUT.compact, expanded), expanded]
+  return [Math.min(LAYOUT.compact, expanded), expanded, Math.round(height * 0.75)]
 }
 function clamp(value, min, max) { return Math.max(min, Math.min(max, value)) }
 function snap(height, velocity, targets, startHeight) {

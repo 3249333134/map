@@ -1,16 +1,21 @@
 Component({
   properties: { src: String, fullBody: { type: Boolean, value: true } },
   data: { portrait: '' },
-  observers: { 'src, fullBody'() { this.setData({ portrait: '' }); if (this.ready) this.crop() } },
+  observers: { 'src, fullBody'() { if (this.ready) this.crop() } },
   lifetimes: {
     ready() { this.ready = true; this.crop() },
     detached() { this.ready = false; this.version = (this.version || 0) + 1 }
   },
   methods: {
     crop() {
-      const version = this.version = (this.version || 0) + 1
       const source = this.data.src
-      if (!source || !this.data.fullBody || source.startsWith('/static/avatars/')) return
+      const fullBody = this.data.fullBody
+      if (this.cropSource === source && this.cropFullBody === fullBody) return
+      this.cropSource = source
+      this.cropFullBody = fullBody
+      const version = this.version = (this.version || 0) + 1
+      if (this.data.portrait) this.setData({ portrait: '' })
+      if (!source || !fullBody || source.startsWith('/static/avatars/')) return
       this.createSelectorQuery().select('#crop').fields({ node: true }).exec(result => {
         const canvas = result[0]?.node
         if (!canvas || !this.ready || version !== this.version) return

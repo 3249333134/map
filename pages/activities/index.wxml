@@ -1,34 +1,66 @@
-<view class="page">
-  <view class="hero">
-    <view class="hero-title">附近活动</view>
-    <view class="hero-copy">10 公里内，一起出门拍照、逛展、散步。</view>
-    <view class="search-bar">
-      <t-icon name="search" size="18px" color="#8a8a82" />
-      <input value="{{query}}" bindinput="input" bindconfirm="search" confirm-type="search" placeholder="搜索活动名称或地点" placeholder-class="placeholder" />
-      <button class="search-action" bindtap="search">搜索</button>
+<wxs module="mapMarkers">
+  module.exports.withOwn = function(markers, own) {
+    return own ? markers.concat([own]) : markers;
+  };
+</wxs>
+<view class="screen service-screen" style="--handle-height: {{layout.handle}}px; --search-height: {{layout.search}}px; --panel-gap: {{layout.gap}}px;">
+  <map-avatar-art wx:if="{{(ownMapPortrait || ownMapModelPath) && !ownMapModelReady}}" source="{{ownMapPortrait}}" model-path="{{ownMapModelPath}}" bind:artready="acceptMapAvatarArt" />
+  <map id="activity-map" class="map" latitude="{{latitude}}" longitude="{{longitude}}" scale="{{mapScale}}" setting="{{mapSettings}}" markers="{{mapMarkers.withOwn(markers, deviceMapMarker)}}" bindregionchange="regionChanged" bindmarkertap="markerTap" bindcallouttap="markerTap" />
+  <view wx:if="{{!keyboardHeight}}" class="map-tilt-controls {{dragging ? 'following-drag' : ''}}" style="bottom: {{panelBottom + panelHeight + 18}}px;">
+    <view wx:if="{{mapTiltOpen}}" class="map-tilt">
+      <text aria-hidden="true">2D</text>
+      <slider class="map-tilt-slider" min="0" max="40" value="{{mapSkew}}" activeColor="#242420" backgroundColor="#d9d9d5" block-size="18" bindchanging="changeMapTilt" bindchange="changeMapTilt" aria-label="地图倾斜角度" />
+      <text aria-hidden="true">3D</text>
     </view>
+    <button class="map-tilt-toggle {{mapTiltOpen ? 'is-open' : ''}}" bindtap="toggleMapTilt" aria-expanded="{{mapTiltOpen}}" aria-label="{{mapTiltOpen ? '收起地图视角设置' : '展开地图视角设置'}}">视角</button>
   </view>
+  <button wx:if="{{!keyboardHeight}}" class="locate {{dragging ? 'following-drag' : ''}}" style="bottom: {{panelBottom + panelHeight + 18}}px;" bindtap="locate" aria-label="回到当前位置"><view class="crosshair"><view /></view></button>
+  <view class="panel {{dragging ? 'dragging' : ''}} {{collapsed ? 'collapsed' : ''}}" style="height: {{panelHeight}}px; bottom: {{panelBottom}}px;">
+    <view class="panel-header">
+      <view class="drag-zone" bindtouchstart="dragStart" catchtouchmove="dragMove" bindtouchend="dragEnd" bindtouchcancel="dragCancel">
+        <view class="handle-area" bindtap="cyclePanel" aria-role="button" aria-label="切换地图、半屏列表和大列表"><view class="handle" /></view>
+        <view class="service-caption"><text>附近活动</text><text class="result-count">{{items.length}} 个活动</text><button class="publish-entry" bindtap="publish">＋ 发起</button></view>
+      </view>
+      <view class="search-row">
+        <view class="search-box"><button class="inline-search" bindtap="search" aria-label="搜索活动"><t-icon name="search" size="18px" color="#737373" /></button><input value="{{query}}" bindinput="input" bindconfirm="search" bindfocus="searchFocus" bindblur="finishSearch" bindkeyboardheightchange="keyboardChanged" adjust-position="{{false}}" confirm-type="search" placeholder="搜索活动名称或地点" /></view>
+        <button class="panel-toggle" bindtap="cyclePanel">{{collapsed ? '列表' : panelExpanded ? '收起' : '更多'}}</button>
+      </view>
 
-  <view wx:if="{{error}}" class="error">{{error}}<button class="retry" bindtap="load">重试</button></view>
-
-  <view wx:for="{{items}}" wx:key="id" class="activity-card" data-id="{{item.id}}" bindtap="open" aria-role="button" aria-label="查看活动{{item.title}}">
-    <view class="date-block"><text class="date-day">{{item.dayText}}</text><text class="date-month">{{item.monthText}}</text></view>
-    <view class="activity-main">
-      <view class="activity-head"><text class="activity-title">{{item.title}}</text><text class="state {{item.cancelled || item.activityClosed ? 'off' : ''}}">{{item.stateText}}</text></view>
-      <view class="activity-meta">{{item.place}}</view>
-      <view class="activity-time">{{item.timeText}}</view>
-      <view class="progress"><view class="progress-fill" style="width: {{item.fillPercent}}%"></view></view>
-      <view class="activity-foot"><text>{{item.joinedCount}} / {{item.capacity}} 人报名</text><text class="category-tag">{{item.category}}</text></view>
     </view>
+    <scroll-view class="content-scroll card-list-surface" scroll-y="{{!dragging}}" enhanced show-scrollbar="{{false}}" bindscrolltolower="loadMore">
+      <view wx:if="{{demoMode}}" class="demo-note">演示数据 · 配图为生成示意图</view>
+      <view wx:if="{{error}}" class="error">{{error}}<button bindtap="load">重试</button></view>
+      <view class="activity-grid">
+        <view class="feed-column" wx:for="{{[0, 1]}}" wx:for-item="column" wx:key="*this"><block wx:for="{{items}}" wx:key="id"><template wx:if="{{index % 2 === column}}" is="activity-card" data="{{item: item, selectedId: selectedId, interactionBusy: interactionBusy, failedCovers: failedCovers, coverRatios: coverRatios}}" /></block></view>
+      </view>
+      <view wx:if="{{!items.length && !loading && !error}}" class="empty"><view>附近还没有活动</view><text>发起第一个活动，让同好找到你。</text><button class="reset-filters" bindtap="publish">发起活动</button></view>
+      <view wx:if="{{loading}}" class="demo-note">正在加载…</view><button wx:if="{{cursor && !loading}}" class="reset-filters" bindtap="loadMore">更多活动</button>
+    </scroll-view>
   </view>
-
-  <view wx:if="{{!items.length && !loading && !error}}" class="empty-card">
-    <view class="empty-title">附近还没有活动</view>
-    <view class="empty-copy">发起第一个活动，让同好找到你。</view>
-    <button class="secondary" bindtap="publish">发起活动</button>
-  </view>
-  <view wx:if="{{loading}}" class="muted section">正在加载…</view>
-  <button wx:if="{{cursor && !loading}}" class="secondary" bindtap="loadMore">更多活动</button>
-
-  <button class="fab" bindtap="publish" aria-label="发起活动"><t-icon name="add" size="24px" color="#fff" /><text>发起活动</text></button>
 </view>
+
+<template name="activity-card">
+        <view class="activity-card {{selectedId === item.id ? 'selected' : ''}}">
+          <view class="post-media" data-id="{{item.id}}" bindtap="open" aria-role="button" aria-label="查看{{item.title}}" style="padding-top: {{item.images.length && !failedCovers[item.id] ? (coverRatios[item.id] || 75) : 42}}%;">
+            <image wx:if="{{item.images.length && !failedCovers[item.id]}}" class="post-cover" binderror="coverFailed" bindload="coverLoaded" data-id="{{item.id}}" src="{{item.images[0]}}" mode="aspectFill" />
+            <view wx:else class="date-block"><text class="date-day">{{item.dayText}}</text><text class="date-month">{{item.monthText}}</text></view>
+            <text class="category-tag">{{item.category}}</text>
+            <text wx:if="{{item.place}}" class="post-place">{{item.place}}</text>
+          </view>
+          <view class="post-body" data-id="{{item.id}}" bindtap="focusCard" aria-role="button" aria-label="在地图上定位{{item.title}}">
+            <view class="post-title">{{item.title}}</view>
+            <view class="activity-time">{{item.shortTime}}</view>
+            <view class="activity-meta">{{item.place}} · {{item.joinedCount}}/{{item.capacity}} 人</view>
+            <view class="progress"><view class="progress-fill" style="width: {{item.fillPercent}}%" /></view>
+            <view class="post-meta">
+              <image class="post-avatar" src="{{item.authorAvatar || '/static/avatars/mika.png'}}" mode="aspectFill" />
+              <text class="post-author">{{item.author.nickname || '地图朋友'}}</text>
+              <view class="post-actions">
+                <button class="post-action {{item.liked ? 'on' : ''}}" data-id="{{item.id}}" data-action="like.set" catchtap="cardAction" disabled="{{interactionBusy}}" aria-label="点赞">{{item.liked ? '♥' : '♡'}} {{item.likes || 0}}</button>
+                <button class="post-action {{item.saved ? 'on' : ''}}" data-id="{{item.id}}" data-action="favorite.set" catchtap="cardAction" disabled="{{interactionBusy}}" aria-label="收藏">{{item.saved ? '★' : '☆'}}</button>
+              </view>
+            </view>
+          </view>
+          <button class="activity-cta" data-id="{{item.id}}" catchtap="open">{{item.joined ? '查看' : item.activityClosed ? '详情' : '报名'}}</button>
+        </view>
+</template>

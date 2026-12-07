@@ -1,6 +1,7 @@
 {
   "usingComponents": {
     "avatar-head": "/components/avatar-head/index",
+    "map-avatar-art": "/components/map-avatar-art/index",
     "content-detail": "/components/content-detail/index",
     "t-icon": "tdesign-miniprogram/icon/icon"
   },

@@ -1,11 +1,14 @@
-<view class="avatar-page">
+<view class="avatar-page {{keyboardOpen ? 'keyboard-open' : ''}}" style="padding-bottom: {{keyboardOpen ? 16 : footerHeight}}px;">
   <view class="hero-card">
-    <view class="hero-top"><view class="eyebrow">AI PIXEL SPRITE STUDIO</view><view class="hero-title">生成可动像素小人</view><view class="hero-copy">输入作品与角色名，或上传图片作为参考</view></view>
-    <view class="preview-frame" bindtap="previewImage">
-      <image wx:if="{{frames.length}}" class="preview-image pixelated" src="{{frames[frameIndex]}}" mode="aspectFit" />
-      <view wx:elif="{{generating}}" class="preview-empty"><view class="loader"></view><text>正在绘制角色…</text></view>
-      <view wx:else class="preview-empty"><view class="sparkle">✦</view><text>生成的四帧动作会在这里循环播放</text></view>
-      <view wx:if="{{frames.length}}" class="preview-badge">4 帧动作预览</view>
+    <view class="hero-top"><view class="hero-title">生成 3D 像素角色</view><view class="hero-copy">输入作品与角色名，或上传图片作为参考</view></view>
+    <view class="preview-frame" bindtap="previewImage" style="{{stageTheme}}">
+      <voxel-avatar wx:if="{{modelCandidate || (entry.modelPath && !entry.referenceViews)}}" class="model-preview" model-path="{{modelCandidate || entry.modelPath}}" />
+      <image wx:elif="{{entry.referenceViews}}" class="preview-image" src="{{entry.mapViews['idle-high-front'][0]}}" mode="aspectFit" />
+      <image wx:elif="{{entry.baseImage && !frames.length}}" class="preview-image pixelated" src="{{entry.baseImage}}" mode="aspectFit" />
+      <image wx:elif="{{frames.length}}" class="preview-image pixelated" src="{{frames[frameIndex]}}" mode="aspectFit" />
+      <view wx:elif="{{generating}}" class="preview-empty"><view class="loader"></view><text>正在生成 3D 模型…</text></view>
+      <view wx:else class="preview-empty"><view class="sparkle">✦</view><text>先生成并确认 3D 模型</text></view>
+      <view wx:if="{{entry && !baseCandidate && !entry.modelPath}}" class="preview-badge">{{frames.length ? '查看形象与动作' : generating ? '正在生成动作' : '形象图已确认'}}</view>
     </view>
   </view>
 
@@ -18,18 +21,20 @@
         <view class="style-check">{{style === item.id ? '✓' : ''}}</view>
       </view>
     </view>
-    <view class="field prompt-field"><view class="label">作品 / IP 名称</view><input value="{{franchise}}" bindinput="inputFranchise" maxlength="60" placeholder="例如：海贼王、EVA、原神" /></view>
-    <view class="field prompt-field"><view class="label">角色名称</view><input value="{{character}}" bindinput="inputCharacter" maxlength="60" placeholder="例如：路飞、初号机驾驶员、甘雨" /></view>
-    <view class="field prompt-field"><view class="label">补充设定 <text class="optional">选填</text></view><textarea value="{{prompt}}" bindinput="inputPrompt" maxlength="120" placeholder="例如：保留标志性发型和配色，做成全身站立像素小人" /></view>
+    <view class="field prompt-field"><view class="label">作品 / IP 名称</view><input value="{{franchise}}" bindinput="inputFranchise" bindkeyboardheightchange="keyboardChanged" maxlength="60" placeholder="例如：海贼王、EVA、原神" /></view>
+    <view class="field prompt-field"><view class="label">角色名称</view><input value="{{character}}" bindinput="inputCharacter" bindkeyboardheightchange="keyboardChanged" maxlength="60" placeholder="例如：路飞、初号机驾驶员、甘雨" /></view>
+    <view class="field prompt-field"><view class="label">补充设定 <text class="optional">选填</text></view><textarea value="{{prompt}}" bindinput="inputPrompt" bindkeyboardheightchange="keyboardChanged" maxlength="120" placeholder="例如：保留标志性发型和配色，做成全身站立像素小人" /></view>
     <view class="upload-row"><view class="label">或上传角色参考图</view><button wx:if="{{!referencePath}}" class="upload-button" bindtap="chooseReference">＋ 选择图片</button><view wx:else class="reference-preview"><image src="{{referencePath}}" mode="aspectFill" /><text>参考图已添加</text><text class="remove-reference" bindtap="removeReference">移除</text></view></view>
-    <button class="generate-button" bindtap="generate" loading="{{generating}}" disabled="{{generating}}"><text>✦</text> 生成四帧像素动作</button>
+    <button class="generate-button" data-kind="blender" bindtap="generate" disabled="{{generating || saving}}" loading="{{modelGeneration === 'blender'}}">用 Blender 建模</button>
     <text class="cost-note">云端生成会消耗 Agnes AI 额度；保存后还需到“我的”开启地图出现，才会显示在地图上。</text>
   </view>
 
   <view wx:if="{{error}}" class="error-card">{{error}}</view>
   <view class="footer">
-    <view wx:if="{{frames.length}}" class="field"><text class="label">形象名称</text><input value="{{avatarName}}" bindinput="inputAvatarName" maxlength="20" placeholder="给这个形象起个名字" /></view>
-    <button class="save-button" bindtap="save" loading="{{saving}}" disabled="{{saving || !frames.length}}">保存名称并使用</button>
+    <view wx:if="{{baseCandidate || frames.length}}" class="field"><text class="label">形象名称</text><input value="{{avatarName}}" bindinput="inputAvatarName" bindkeyboardheightchange="keyboardChanged" maxlength="20" placeholder="给这个形象起个名字" /></view>
+    <button wx:if="{{baseCandidate}}" class="save-button" bindtap="confirmBase" disabled="{{generating || !modelCandidate}}" loading="{{generating}}">确认保存 3D 模型</button>
+    <button wx:elif="{{entry && !frames.length}}" class="save-button" bindtap="retryActions" disabled="{{generating}}" loading="{{generating}}">{{generating ? '正在生成四组动作' : '为地图生成动作'}}</button>
+    <button wx:else class="save-button" bindtap="save" loading="{{saving}}" disabled="{{saving || generating || !frames.length}}">保存名称并使用</button>
   </view>
 </view>
-<avatar-preview open="{{previewOpen}}" frames="{{frames}}" theme="{{style}}" bind:close="closePreview" />
+<avatar-preview open="{{previewOpen}}" entry="{{entry}}" bind:close="closePreview" bind:actionsaved="actionSaved" />

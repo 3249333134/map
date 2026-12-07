@@ -1,0 +1,8 @@
+<view class="model">
+  <canvas wx:if="{{software}}" class="model-canvas" type="2d" id="avatar-model-software" style="{{previewWidth ? 'width:' + previewWidth + 'px;height:' + previewHeight + 'px' : ''}}" bindtouchstart="start" catchtouchmove="move" bindtouchend="end" bindtouchcancel="end" aria-label="拖动旋转 3D 角色模型" />
+  <canvas wx:else class="model-canvas" type="webgl" id="avatar-model" bindtouchstart="start" catchtouchmove="move" bindtouchend="end" bindtouchcancel="end" aria-label="拖动旋转 3D 角色模型" />
+  <text wx:if="{{error}}" class="model-caption" aria-role="alert">{{error}}</text>
+  <text wx:elif="{{loading}}" class="model-caption">正在加载 3D 模型…</text>
+  <button wx:elif="{{paper}}" class="model-caption model-motion" bindtap="togglePaperWalk">{{walking ? '停止试走' : '试走 · 拖动可旋转'}}</button>
+  <text wx:else class="model-caption">拖动旋转 3D 模型</text>
+</view>

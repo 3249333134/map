@@ -1,0 +1,1 @@
+.art-canvas { position: fixed; width: 96px; height: 112px; left: -10000px; top: 0; pointer-events: none; }

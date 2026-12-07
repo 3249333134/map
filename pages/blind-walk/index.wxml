@@ -1,0 +1,112 @@
+<view class="walk-page {{darkTheme ? 'walk-dark' : ''}}" style="--walk-nav-top: {{navTop}}px; --walk-nav-height: {{navHeight}}px;">
+  <view class="walk-nav {{stage === 'setup' ? 'walk-nav-setup' : ''}}">
+    <button class="walk-back" bindtap="goBack" aria-label="返回"><view class="walk-back-chevron" aria-hidden="true"></view></button>
+    <text wx:if="{{stage === 'setup'}}" class="walk-nav-title">散步盲盒</text>
+  </view>
+  <view wx:if="{{stage === 'setup'}}" class="walk-setup">
+    <view class="walk-map-wrap">
+      <map id="blind-walk-preview" class="walk-map" latitude="{{previewCenter.latitude}}" longitude="{{previewCenter.longitude}}" scale="18" skew="{{preview3d ? 35 : 0}}" enable-3D="{{preview3d}}" enable-building="{{true}}" enable-overlooking="{{preview3d}}" enable-rotate="{{preview3d}}" enable-poi="{{false}}" markers="{{previewMarkers}}" bindupdated="onPreviewMapReady"></map>
+    </view>
+    <view class="walk-setup-hero">
+      <view class="walk-intro">
+        <view class="walk-setup-tools">
+          <button class="walk-theme" bindtap="toggleTheme" aria-label="{{darkTheme ? '切换到浅色' : '切换到深色'}}"><view class="walk-theme-icon"></view>{{darkTheme ? '浅色' : '深色'}}</button>
+          <button class="walk-theme" bindtap="togglePreview3d" aria-label="{{preview3d ? '切换到平面地图' : '切换到 3D 地图'}}" aria-pressed="{{preview3d}}">{{preview3d ? '3D' : '2D'}}</button>
+        </view>
+        <view class="walk-title"><text class="walk-title-line">挑个距离</text><text class="walk-title-line">出去走走</text></view>
+        <text class="walk-muted walk-intro-description">目的地先保密，路线边走边亮。</text>
+        <text wx:if="{{previewState === 'live' || previewState === 'demo' || previewState === 'loading'}}" class="walk-preview-location">{{previewState === 'live' ? '从当前位置出发' : previewState === 'demo' ? '模拟起点' : '正在定位…'}}</text>
+        <button wx:elif="{{previewState === 'denied'}}" class="walk-preview-locate" bindtap="openPreviewSettings">开启定位权限</button>
+        <button wx:else class="walk-preview-locate" bindtap="locatePreview" disabled="{{busy}}">{{previewState === 'unavailable' ? '重新定位' : '显示当前位置'}}</button>
+      </view>
+    </view>
+    <view class="walk-setup-content">
+      <view class="walk-card walk-distance-card">
+        <view class="walk-distance-card-head">
+          <text class="walk-label">预计步行距离</text>
+          <view class="walk-setup-distance">{{kilometers}}<text class="walk-setup-unit"> 公里</text></view>
+        </view>
+        <view class="walk-options walk-distance-options">
+          <button wx:for="{{distances}}" wx:key="*this" class="walk-choice {{kilometers === item ? 'walk-selected' : ''}}" data-value="{{item}}" bindtap="selectDistance" disabled="{{busy}}" aria-pressed="{{kilometers === item}}">{{item}} <text class="walk-choice-unit">公里</text></button>
+        </view>
+      </view>
+      <view class="walk-setup-settings">
+        <view class="walk-card walk-preference-card">
+          <text class="walk-label">路线偏好</text>
+          <view class="walk-options walk-preference-options">
+            <button class="walk-choice {{preference === 'parks' ? 'walk-selected' : ''}}" data-value="parks" bindtap="selectPreference" disabled="{{busy}}" aria-pressed="{{preference === 'parks'}}">公园优先</button>
+            <button class="walk-choice {{preference === 'any' ? 'walk-selected' : ''}}" data-value="any" bindtap="selectPreference" disabled="{{busy}}" aria-pressed="{{preference === 'any'}}">随意探索</button>
+          </view>
+        </view>
+        <view class="walk-card walk-return-card">
+          <text class="walk-label">回程计入距离</text>
+          <switch checked="{{roundTrip}}" disabled="{{busy}}" color="{{darkTheme ? '#658d32' : '#416c29'}}" bindchange="toggleReturn" aria-label="回程计入距离" />
+          <text class="walk-muted">{{roundTrip ? '往返都计入' : '只计算去程'}}</text>
+        </view>
+      </view>
+      <view wx:if="{{error}}" class="walk-error" aria-role="alert">{{error}}</view>
+      <view class="walk-setup-actions">
+        <text class="walk-muted walk-privacy">定位用于预览附近地图和散步导航，轨迹不会显示在社交地图上。</text>
+        <button class="walk-primary walk-start" bindtap="startReal" loading="{{busy}}" disabled="{{busy}}">
+          <text wx:if="{{!busy}}" class="walk-start-arrow" aria-hidden="true">↗</text>{{busy ? '正在规划' : '抽一条路线'}}
+        </button>
+      </view>
+      <button wx:if="{{canSimulate}}" class="walk-secondary walk-demo" bindtap="startSimulation" disabled="{{busy}}">在模拟器里试走</button>
+    </view>
+  </view>
+
+  <view wx:else class="walk-session {{simulated && !paused ? 'walk-session-with-sim' : ''}}">
+    <view class="walk-map-wrap">
+      <map id="blind-walk-map" class="walk-map" latitude="{{latitude}}" longitude="{{longitude}}" scale="{{mapScale}}" rotate="{{mapRotation}}" enable-poi="{{false}}" enable-rotate="{{false}}" markers="{{markers}}" polyline="{{lines}}" bindregionchange="regionChange" bindupdated="onWalkMapReady"></map>
+      <view class="walk-map-hud">
+        <view class="walk-trip">
+          <view class="walk-trip-mode">
+            <text class="walk-trip-label">{{simulated ? '模拟散步' : returning ? '回程导航' : '散步导航'}}</text>
+            <text class="walk-heading-mode">{{headingStale ? '等待罗盘更新' : headingAvailable ? '手机朝向' : '北朝上'}}</text>
+          </view>
+          <view class="walk-trip-reading" aria-label="已走 {{distanceValue}} {{distanceUnit}}">
+            <text class="walk-distance">{{distanceValue}}</text><text class="walk-distance-unit">{{distanceUnit}}</text>
+          </view>
+        </view>
+        <button class="walk-theme" bindtap="toggleTheme" aria-label="{{darkTheme ? '切换到浅色' : '切换到深色'}}"><view class="walk-theme-icon"></view>{{darkTheme ? '浅色' : '深色'}}</button>
+      </view>
+      <view wx:if="{{maneuver}}" class="walk-maneuver" aria-label="{{maneuver.instruction}}">
+        <view class="walk-maneuver-route" aria-hidden="true">
+          <view wx:for="{{maneuver.preview.segments}}" wx:key="id" class="walk-maneuver-segment" style="left: {{item.x}}px; top: {{item.y}}px; width: {{item.length}}px; transform: rotate({{item.angle}}deg);"></view>
+          <view class="walk-maneuver-start" style="left: {{maneuver.preview.start.x}}px; top: {{maneuver.preview.start.y}}px;"></view>
+          <view class="walk-maneuver-tip" style="left: {{maneuver.preview.tip.x}}px; top: {{maneuver.preview.tip.y}}px; transform: rotate({{maneuver.preview.tip.angle}}deg);"><view class="walk-maneuver-tip-head"></view></view>
+        </view>
+        <view class="walk-maneuver-distance"><text wx:if="{{!maneuver.turnLabel}}" class="walk-maneuver-unit">前行 </text>{{maneuver.meters}}<text class="walk-maneuver-unit"> 米</text></view>
+        <text wx:if="{{maneuver.turnLabel}}" class="walk-maneuver-caption">后{{maneuver.turnLabel}}</text>
+      </view>
+      <button wx:if="{{stage !== 'walking'}}" class="walk-recenter walk-map-recenter" bindtap="recenter" aria-label="回到当前位置"><view class="walk-target"><view class="walk-target-dot"></view></view></button>
+    </view>
+    <view class="walk-controls {{stage === 'walking' && !error ? 'walk-controls-compact' : ''}}">
+      <view class="walk-summary">
+        <view wx:if="{{!maneuver || stage !== 'walking'}}" class="walk-summary-head">
+          <text class="walk-status">{{status}}</text>
+        </view>
+        <text wx:if="{{destinationName}}" class="walk-destination">{{destinationName}}</text>
+        <view wx:if="{{error}}" class="walk-error" aria-role="alert">{{error}}</view>
+        <button wx:if="{{readyToReveal && !destinationName}}" class="walk-secondary walk-action" bindtap="reveal">揭晓地点</button>
+        <button wx:if="{{stage === 'arrived'}}" class="walk-primary walk-action" bindtap="continueReturn">开始回程</button>
+        <view wx:if="{{stage === 'walking'}}">
+          <button wx:if="{{offRoute && !paused}}" class="walk-primary walk-action" bindtap="replan" disabled="{{busy}}" loading="{{busy}}">{{busy ? '正在重新规划' : '重新规划'}}</button>
+          <view class="walk-session-actions">
+            <button class="walk-end-button" bindtap="endEarly" disabled="{{busy}}">结束</button>
+            <button class="walk-pause-button" bindtap="togglePause" disabled="{{busy}}" aria-label="{{paused ? '继续散步' : '暂停散步'}}">
+              <view class="{{paused ? 'walk-play-glyph' : 'walk-pause-glyph'}}" aria-hidden="true"></view>
+            </button>
+            <button class="walk-recenter" bindtap="recenter" aria-label="回到当前位置"><view class="walk-target"><view class="walk-target-dot"></view></view></button>
+          </view>
+          <view wx:if="{{simulated && !paused}}" class="walk-options walk-simulator-actions">
+            <button class="walk-secondary" bindtap="simulateStep" disabled="{{busy}}">模拟前进</button>
+            <button class="walk-secondary" bindtap="simulateTurn" disabled="{{busy}}">模拟转向</button>
+            <button class="walk-secondary" bindtap="simulateDeviation" disabled="{{busy}}">模拟偏航</button>
+          </view>
+        </view>
+        <button wx:if="{{stage === 'done'}}" class="walk-primary walk-action" bindtap="restart">再抽一条</button>
+      </view>
+    </view>
+  </view>
+</view>

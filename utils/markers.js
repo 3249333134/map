@@ -24,12 +24,18 @@ function cosplayerMarkersFor(items, selectedId, poseFor = () => AVATAR_POSE.stan
     const iconPath = (hasCustomAvatar && (
       item.avatarFramePaths?.[pose] || item.avatarFramePaths?.[0] || item.avatarPath || customUrl
     )) || `/static/chibi/${key}-${builtInFrame}.png`
-    return {
+    const shout = typeof item.shout === 'string' ? item.shout.trim() : ''
+    const calloutContent = item.isMine ? shout : item.avatar?.nickname || '附近的 Cos'
+    const marker = {
       id: item.markerId || index + 1, latitude: item.latitude, longitude: item.longitude,
       iconPath, width: selected ? 48 : 42, height: selected ? 58 : 52,
-      anchor: { x: 0.5, y: 0.5 }, zIndex: item.isMine ? 1000 : selected ? 10 : 2,
-      callout: { content: item.isMine ? '我的形象' : item.avatar?.nickname || '附近的 Cos', display: selected || item.isMine ? 'ALWAYS' : 'BYCLICK', color: '#202020', bgColor: '#ffffff', fontSize: 12, padding: 8, borderRadius: 12 }
+      anchor: { x: 0.5, y: 0.5 }, zIndex: item.isMine ? 1000 : selected ? 10 : 2
     }
+    // 自己的头像只在发布过喊话时显示头顶气泡，内容就是最新喊话。
+    if (calloutContent) {
+      marker.callout = { content: calloutContent, display: selected || item.isMine ? 'ALWAYS' : 'BYCLICK', color: '#202020', bgColor: '#ffffff', fontSize: 12, padding: 8, borderRadius: 12 }
+    }
+    return marker
   }).sort((a, b) => a.zIndex - b.zIndex)
 }
 module.exports = { markersFor, cosplayerMarkersFor, AVATAR_POSE }

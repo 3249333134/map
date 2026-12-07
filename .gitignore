@@ -11,3 +11,6 @@ npm-debug.log*
 server/weights/
 server/.venv/
 server/**/__pycache__/
+__pycache__/
+.trae/
+.workbuddy/

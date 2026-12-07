@@ -1,5 +1,6 @@
 // 本地演示数据层：仅在 demoMode 下使用，用本机存储模拟云端读写，方便完整走通流程。
 const posts = require('../data/demo')
+const demoCover = require('../data/demo-covers')
 const cosplayers = require('../data/demo-cosplayers')
 
 const STORAGE_KEY = 'map-demo-state-v2'
@@ -59,6 +60,29 @@ function seed() {
     contents[row.id] = { ...row, kind: 'activity', status: 'published', likes: 0, commentCount: 0, cancelled: false, mediaIds: [], createdAt: now - (index + 1) * 3 * HOUR }
   })
 
+  const footprints = [
+    {
+      id: 10, title: '锦江边的黄昏散步', text: '沿着锦江从合江亭走到九眼桥，天色一点点暗下来，河面全是晚霞。', category: '散步', place: '成都 · 合江亭', latitude: 30.6472, longitude: 104.0814,
+      ownerId: 'demo-cos-2', likes: 3,
+      checkpoints: [
+        { name: '合江亭', latitude: 30.6472, longitude: 104.0814, text: '傍晚的合江亭很适合拍江面，光线一层层暗下来。' },
+        { name: '安顺廊桥', latitude: 30.6452, longitude: 104.0833, text: '桥上的灯亮起来最好看，适合停下来吹会儿风。' },
+        { name: '九眼桥', latitude: 30.6421, longitude: 104.0872, text: '在九眼桥收尾，河边一路都是散步的人。' }
+      ]
+    },
+    {
+      id: 11, title: '人民公园的喝茶路线', text: '从正门慢慢逛到鹤鸣茶社，坐下喝一碗盖碗茶，看大爷们打牌。', category: '日常', place: '成都 · 人民公园', latitude: 30.6587, longitude: 104.0550,
+      ownerId: 'demo-cos-3', likes: 6,
+      checkpoints: [
+        { name: '人民公园正门', latitude: 30.6587, longitude: 104.0550, text: '从正门进去就能看到一排排喝茶的竹椅。' },
+        { name: '鹤鸣茶社', latitude: 30.6572, longitude: 104.0567, text: '点一碗盖碗茶，坐下就能消磨一下午。' }
+      ]
+    }
+  ]
+  footprints.forEach((row, index) => {
+    contents[row.id] = { ...row, kind: 'footprint', status: 'published', commentCount: 0, joinedCount: 0, cancelled: false, mediaIds: [], createdAt: now - (index + 1) * 45 * 60 * 1000 }
+  })
+
   const comments = [
     { _id: 'c1', targetId: 1, nickname: '小满', text: '这家我也常去，下午的光很好拍。', createdAt: now - 40 * 60 * 1000 },
     { _id: 'c2', targetId: 3, nickname: '月见', text: '周末一起去公园坐着聊聊天？', createdAt: now - 25 * 60 * 1000 }
@@ -91,7 +115,7 @@ function seed() {
   })
 
   return {
-    version: 1,
+    version: 3,
     requests: {},
     users, contents, comments, notifications, friendships, presences,
     reactions: {}, favorites: {}, members: { [flagKey(8)]: { ownerId: ME, targetId: 8, active: true, createdAt: now - 20 * 60 * 1000 } },
@@ -105,13 +129,32 @@ function persist(state) {
   try { wx.setStorageSync(STORAGE_KEY, state) } catch (_) {}
 }
 
+function migrate(state) {
+  if (state.version === 3) return state
+  const seeded = seed()
+  Object.values(seeded.contents).forEach(row => {
+    if (row.kind !== 'footprint') return
+    const existing = state.contents[row.id]
+    if (!existing) { state.contents[row.id] = row; return }
+    if (!Array.isArray(existing.checkpoints)) return
+    existing.checkpoints = existing.checkpoints.map(point => {
+      if (point.text) return point
+      const seedPoint = (row.checkpoints || []).find(item => item.name === point.name)
+      return seedPoint ? { ...point, text: seedPoint.text } : point
+    })
+  })
+  state.version = 3
+  persist(state)
+  return state
+}
+
 function read() {
   if (typeof wx !== 'undefined' && typeof wx.getStorageSync === 'function') {
     try {
       const saved = wx.getStorageSync(STORAGE_KEY)
-      if (saved && saved.version === 1) return saved
+      if (saved && [1, 2, 3].includes(saved.version)) return migrate(saved)
     } catch (_) {}
-  } else if (memory && memory.version === 1) return memory
+  } else if (memory && [1, 2, 3].includes(memory.version)) return migrate(memory)
   const state = seed()
   persist(state)
   return state
@@ -127,7 +170,8 @@ function hydrate(state, row) {
   return {
     ...clone(row),
     author: { id: row.ownerId, nickname: author?.nickname || '地图朋友' },
-    images: (row.mediaIds || []).slice(),
+    images: row.mediaIds?.length ? row.mediaIds.slice() : demoCover(row),
+    imageNotice: !row.mediaIds?.length && demoCover(row).length ? '生成示意图，非真实地点或活动现场' : '',
     mine: row.ownerId === ME,
     liked: !!state.reactions[flagKey(row.id)]?.active,
     saved: !!state.favorites[flagKey(row.id)]?.active,
@@ -165,6 +209,24 @@ function pointOf(input) {
   const place = text(input.place, 120, true)
   return { latitude: input.latitude, longitude: input.longitude, place }
 }
+function footprintStops(input, point) {
+  const list = Array.isArray(input.checkpoints) ? input.checkpoints : []
+  if (list.length > 6) fail('INVALID', '最多添加六个打卡点')
+  const stops = list.map(item => {
+    if (!item || !Number.isFinite(item.latitude) || !Number.isFinite(item.longitude)) fail('INVALID', '打卡点坐标无效')
+    return {
+      name: text(item.name, 40, true),
+      latitude: item.latitude,
+      longitude: item.longitude,
+      text: text(item.text, 60),
+      image: typeof item.image === 'string' && item.image.length <= 2048 ? item.image : ''
+    }
+  })
+  if (!stops.length || stops[0].latitude !== point.latitude || stops[0].longitude !== point.longitude) {
+    stops.unshift({ name: point.place, latitude: point.latitude, longitude: point.longitude, text: '', image: '' })
+  }
+  return stops.slice(0, 6)
+}
 function expirePresence(state) {
   const now = Date.now()
   cosplayers.forEach(person => {
@@ -179,10 +241,11 @@ function expirePresence(state) {
   })
 }
 function listFeed(state, input = {}) {
-  const kind = input.kind === 'activity' ? 'activity' : 'post'
+  const kind = input.kind === 'activity' ? 'activity' : input.kind === 'footprint' ? 'footprint' : 'post'
+  const kinds = kind === 'post' ? ['post', 'footprint'] : [kind]
   const query = (input.query || '').trim().toLowerCase()
   const rows = Object.values(state.contents)
-    .filter(row => row.status === 'published' && row.kind === kind)
+    .filter(row => row.status === 'published' && kinds.includes(row.kind))
     .filter(row => !input.category || input.category === '全部' || row.category === input.category)
     .filter(row => !query || `${row.title} ${row.text} ${row.place}`.toLowerCase().includes(query))
     .sort((a, b) => b.createdAt - a.createdAt)
@@ -205,7 +268,7 @@ function updatePresence(input) {
 function createContent(input) {
   const state = read()
   requireProfile(state)
-  const kind = input.kind === 'activity' ? 'activity' : 'post'
+  const kind = input.kind === 'activity' ? 'activity' : input.kind === 'footprint' ? 'footprint' : 'post'
   const body = text(input.text, 2000, true)
   const point = pointOf(input)
   const title = text(input.title, 40, kind === 'activity') || body.slice(0, 24)
@@ -217,11 +280,13 @@ function createContent(input) {
     if (!Number.isFinite(input.startAt) || !Number.isFinite(input.endAt) || input.startAt <= now || input.endAt <= input.startAt) fail('INVALID', '请检查活动开始和结束时间')
     if (!Number.isInteger(input.capacity) || input.capacity < 1 || input.capacity > 100) fail('INVALID', '报名人数上限为 1–100 人')
   }
+  const checkpoints = kind === 'footprint' ? footprintStops(input, point) : null
   const id = Math.max(0, ...Object.keys(state.contents).map(Number).filter(Number.isFinite)) + 1
   state.contents[id] = {
     id, kind, title, text: body, ...point, category, mediaIds: (input.mediaIds || []).slice(0, 9),
     ownerId: ME, status: 'published', likes: 0, commentCount: 0, joinedCount: 0, cancelled: false, createdAt: now,
-    ...(kind === 'activity' ? { startAt: input.startAt, endAt: input.endAt, capacity: input.capacity } : {})
+    ...(kind === 'activity' ? { startAt: input.startAt, endAt: input.endAt, capacity: input.capacity } : {}),
+    ...(checkpoints ? { checkpoints } : {})
   }
   if (requestId) state.requests[requestId] = id
   persist(state)
@@ -332,7 +397,7 @@ function listMine(input) {
       .filter(row => row && row.status === 'published')
   } else {
     rows = Object.values(state.contents)
-      .filter(row => row.ownerId === ME && row.status !== 'deleted' && row.kind === (section === 'activities' ? 'activity' : 'post'))
+      .filter(row => row.ownerId === ME && row.status !== 'deleted' && (section === 'activities' ? row.kind === 'activity' : (row.kind === 'post' || row.kind === 'footprint')))
       .sort((a, b) => b.createdAt - a.createdAt)
   }
   const page = pageOf(rows, input.cursor)

@@ -1,1 +1,12 @@
-{ "navigationStyle": "default", "navigationBarTitleText": "附近活动", "navigationBarBackgroundColor": "#f4f4f2", "disableScroll": false, "enablePullDownRefresh": true, "backgroundColor": "#f4f4f2", "usingComponents": { "t-icon": "tdesign-miniprogram/icon/icon" } }
+{
+  "navigationStyle": "custom",
+  "navigationBarTitleText": "附近活动",
+  "navigationBarBackgroundColor": "#f4f4f2",
+  "disableScroll": true,
+  "enablePullDownRefresh": false,
+  "backgroundColor": "#f4f4f2",
+  "usingComponents": {
+    "map-avatar-art": "/components/map-avatar-art/index",
+    "t-icon": "tdesign-miniprogram/icon/icon"
+  }
+}

@@ -1,4 +1,5 @@
 const api = require('../../utils/api')
+const library = require('../../utils/avatar-library')
 const { syncTabBar, openProfileSettings } = require('../../utils/navigation')
 function avatarSource(profile) { return profile?.avatarFrameUrls?.some(Boolean) ? 'ai' : profile?.avatarSource || '' }
 Page({
@@ -16,7 +17,9 @@ Page({
     this.setData({ loading: true, error: '' })
     try {
       const profile = await api.request('user.me')
-      if (!this.disposed) this.setData({ profile, nickname: profile?.nickname || this.data.nickname, tagsText: profile?.tags?.join('、') || this.data.tagsText, avatarKey: profile?.avatarKey || this.data.avatarKey, avatarUrl: profile?.avatarUrl || '', avatarSource: avatarSource(profile) })
+      const entry = library.mapEntry(profile)
+      const portrait = entry?.modelEngine === 'blender' ? entry.baseImage2d || entry.baseImage : ''
+      if (!this.disposed) this.setData({ profile, nickname: profile?.nickname || this.data.nickname, tagsText: profile?.tags?.join('、') || this.data.tagsText, avatarKey: profile?.avatarKey || this.data.avatarKey, avatarUrl: portrait || profile?.avatarUrl || '', avatarSource: portrait ? 'ai' : avatarSource(profile) })
       if (profile) {
         const options = { cursor: more ? this.data.cursor : undefined }
         const result = this.data.section === 'friends' ? await api.request('friends.list', options) : await api.request('mine', { ...options, section: this.data.section })

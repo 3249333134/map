@@ -1,5 +1,33 @@
+<wxs module="mapMarkers">
+  module.exports.withOwn = function(markers, own) {
+    return own ? markers.concat([own]) : markers;
+  };
+</wxs>
 <view class="screen {{keyboardHeight ? 'keyboard-open' : ''}}" style="--footer-height: {{layout.footer}}px; --handle-height: {{layout.handle}}px; --search-height: {{layout.search}}px; --panel-gap: {{layout.gap}}px;">
-  <map wx:if="{{mapVisible}}" id="main-map" class="map" latitude="{{latitude}}" longitude="{{longitude}}" scale="{{scale}}" markers="{{markers}}" show-location="{{locationGranted}}" enable-rotate="{{false}}" bindtap="mapTap" bindregionchange="regionChanged" bindmarkertap="markerTap" bindcallouttap="markerTap" binderror="mapFailed" bindupdated="mapUpdated" />
+  <map-avatar-art wx:if="{{(ownMapPortrait || ownMapModelPath) && !ownMapModelReady}}" source="{{ownMapPortrait}}" model-path="{{ownMapModelPath}}" bind:artready="acceptMapAvatarArt" />
+  <map wx:if="{{mapVisible}}" id="main-map" class="map" latitude="{{latitude}}" longitude="{{longitude}}" scale="{{scale}}" setting="{{mapSettings}}" markers="{{mapMarkers.withOwn(markers, feedMode === 'people' ? ownMapMarker : viewMode === 'browse' ? deviceMapMarker : null)}}" polyline="{{polylines}}" bindtap="mapTap" bindregionchange="regionChanged" bindmarkertap="markerTap" bindcallouttap="markerTap" binderror="mapFailed" bindupdated="mapUpdated" />
+  <view wx:if="{{mapVisible && viewMode !== 'detail' && !keyboardHeight}}" class="map-tilt-controls {{dragging ? 'following-drag' : ''}}" style="bottom: {{panelBottom + panelHeight + 18}}px;">
+    <view wx:if="{{mapTiltOpen}}" class="map-tilt">
+      <text aria-hidden="true">2D</text>
+      <slider class="map-tilt-slider" min="0" max="40" value="{{mapSkew}}" activeColor="#242420" backgroundColor="#d9d9d5" block-size="18" bindchanging="changeMapTilt" bindchange="changeMapTilt" aria-label="地图倾斜角度" />
+      <text aria-hidden="true">3D</text>
+    </view>
+    <button class="map-tilt-toggle {{mapTiltOpen ? 'is-open' : ''}}" bindtap="toggleMapTilt" aria-expanded="{{mapTiltOpen}}" aria-label="{{mapTiltOpen ? '收起地图视角设置' : '展开地图视角设置'}}">视角</button>
+  </view>
+  <view wx:if="{{shoutEffect && viewMode === 'browse'}}" class="shout-effect" style="left: {{shoutEffect.x}}px; top: {{shoutEffect.y}}px;" aria-hidden="true">
+    <text wx:for="{{shoutEffect.particles}}" wx:key="id" class="shout-particle" style="{{item.style}}">{{item.value}}</text>
+    <view class="shout-pop-position" style="left: {{shoutEffect.bubbleX}}px;"><text class="shout-pop-text">{{shoutEffect.text}}</text></view>
+  </view>
+  <view wx:if="{{shoutOpen && shoutReaction}}" class="shout-combo {{shoutReaction.flipBurst ? 'shout-combo-flip' : ''}}" style="left: {{shoutReaction.x}}px; top: {{shoutReaction.y}}px;" aria-hidden="true">
+    <text wx:for="{{shoutReaction.particles}}" wx:key="key" class="shout-combo-particle" style="{{item.style}}">{{item.value}}</text>
+    <view wx:if="{{shoutReaction.burst}}" wx:for="{{[shoutReaction.burst]}}" wx:key="sequence" class="shout-combo-hit {{item.finale ? 'shout-combo-finale' : ''}}">
+      <view class="shout-combo-ring"></view><text class="shout-combo-hero">{{item.value}}</text>
+    </view>
+    <view class="shout-combo-counter shout-combo-tier-{{shoutReaction.tier}}">
+      <text>{{shoutReaction.count}}{{shoutReaction.tier === 5 ? '!' : ''}}</text>
+      <text wx:if="{{shoutReaction.tier > 0}}" class="shout-combo-label">暴击</text>
+    </view>
+  </view>
   <button wx:if="{{areaDirty}}" class="search-area" style="top: {{topInset}}px;" bindtap="reload">查看这片区域</button>
   <button wx:if="{{!ownPresence && !areaDirty && !mapError && !keyboardHeight && feedMode === 'people' && viewMode === 'browse'}}" class="map-presence-action" style="top: {{topInset}}px;" bindtap="openPresenceSettings">
     <t-icon name="location" size="16px" />让形象上图
@@ -24,37 +52,40 @@
     <text>地图暂时未加载，请检查网络</text>
     <button bindtap="retryMap">重试</button>
   </view>
-  <button wx:if="{{!keyboardHeight}}" class="locate {{dragging ? 'following-drag' : ''}}" style="bottom: {{panelBottom + panelHeight + 18}}px;" bindtap="locate" loading="{{locating}}" disabled="{{locating}}" aria-label="回到当前位置"><view wx:if="{{!locating}}" class="crosshair"><view /></view></button>
+  <button wx:if="{{viewMode !== 'detail' && !keyboardHeight}}" class="locate {{dragging ? 'following-drag' : ''}}" style="bottom: {{panelBottom + panelHeight + 18}}px;" bindtap="locate" aria-label="{{feedMode === 'posts' ? '回到当前位置' : '回到我的形象'}}"><view class="crosshair"><view /></view></button>
 
   <view class="panel {{dragging ? 'dragging' : ''}} {{collapsed ? 'collapsed' : ''}} {{viewMode === 'detail' ? 'detail-mode' : ''}} {{viewMode === 'person' ? 'person-mode' : ''}}" style="height: {{panelHeight}}px; bottom: {{panelBottom}}px;">
+    <view class="drag-zone" bindtouchstart="dragStart" catchtouchmove="dragMove" bindtouchend="dragEnd" bindtouchcancel="dragCancel">
+      <view class="handle-area" bindtap="cyclePanel" aria-role="button" aria-label="{{viewMode !== 'browse' ? '上下拖动调整内容高度' : collapsed ? '展开列表，也可上拖' : panelExpanded ? '切回地图，也可下拖' : '展开大列表，也可上拖'}}"><view class="handle" /></view>
+    </view>
     <view class="browse-content">
     <view class="panel-header">
-      <view class="drag-zone" bindtouchstart="dragStart" catchtouchmove="dragMove" bindtouchend="dragEnd" bindtouchcancel="dragCancel">
-        <view class="handle-area" bindtap="togglePanel" aria-role="button" aria-label="{{collapsed ? '展开内容，也可上拖' : '收起内容，也可下拖'}}"><view class="handle" /></view>
-      <view class="panel-caption"><text>{{feedMode === 'people' ? '附近的 Cos' : '附近动态'}}</text><text class="result-count">{{feedMode === 'people' ? cosplayers.length + ' 位在线' : items.length + ' 条内容'}}</text></view>
+      <view wx:if="{{feedMode === 'people'}}" class="panel-caption">
+        <view wx:if="{{feedMode === 'people'}}" class="own-profile-header" bindtap="openOwnSettings" aria-role="button" aria-label="我的资料与地图设置">
+          <view class="own-header-avatar"><avatar-head src="{{ownMapModelPath ? ownMapHead : ownMapHead || ownProfile.avatarUrl || '/static/avatars/' + (ownProfile.avatarKey || 'mika') + '.png'}}" full-body="{{!!ownMapHead || !!ownMapPortrait || !!ownMapModelPath || !!ownProfile.avatarFrameUrls.length}}" /></view>
+          <text class="own-header-name">我的形象</text>
+          <t-icon name="chevron-right" size="16px" color="#62625a" />
+        </view>
+        <text class="result-count">{{cosplayers.length}} 位在线</text>
       </view>
       <view class="search-row">
         <view class="search-box"><t-icon name="search" size="18px" color="#737373" /><input value="{{query}}" focus="{{searchFocused}}" bindinput="search" bindfocus="searchFocus" bindblur="finishSearch" bindconfirm="confirmSearch" bindkeyboardheightchange="keyboardChanged" adjust-position="{{false}}" maxlength="60" placeholder="{{feedMode === 'people' ? '搜昵称、角色或附近喊话' : '搜索附近动态'}}" placeholder-class="placeholder" confirm-type="search" aria-label="搜索附近内容" /><button wx:if="{{query.length}}" class="clear-search" bindtap="clearSearch" aria-label="清空搜索"><t-icon name="close-circle-filled" size="18px" color="#737373" /></button></view>
-        <button class="panel-toggle" bindtap="togglePanel" aria-label="{{collapsed ? '展开列表' : '收起列表'}}">{{collapsed ? '列表' : '收起'}}</button>
+        <button class="shout-entry shout-toggle" bindtap="openShout">喊话</button>
       </view>
     </view>
-    <view wx:if="{{feedMode === 'people'}}" class="browse-tabs"><button class="browse-tab active">附近 Cos</button><button class="browse-tab" bindtap="switchToPosts">附近动态</button><button class="shout-entry" bindtap="openShout">喊话</button></view>
-    <view wx:if="{{feedMode === 'posts'}}" class="browse-tabs"><button class="browse-tab" bindtap="switchToPeople">附近 Cos</button><button class="browse-tab active">附近动态</button><button class="shout-entry" bindtap="openShout">喊话</button></view>
-    <view wx:if="{{shoutOpen}}" class="shout-composer"><view class="shout-head"><text class="shout-title">留一句话给附近的同好</text><button class="shout-close" bindtap="closeShout" aria-label="关闭">×</button></view><view class="shout-row"><input value="{{shoutText}}" bindinput="shoutInput" maxlength="80" placeholder="今天出的是哪个角色？" confirm-type="send" bindconfirm="publishShout" /><button class="shout-send" bindtap="publishShout" loading="{{shoutBusy}}" disabled="{{shoutBusy}}">发送</button></view><view class="shout-quick"><button data-text="今天出角色了，想认识同好！" catchtap="quickShout">今天出角色了</button><button data-text="想找摄影搭子，一起拍 Cos 吗？" catchtap="quickShout">找摄影搭子</button><button data-text="周边交换，欢迎来打招呼～" catchtap="quickShout">交换周边</button></view></view>
-    <view wx:if="{{feedMode === 'posts'}}" class="categories">
-      <button wx:for="{{categories}}" wx:key="*this" class="category {{activeCategory === item ? 'active' : ''}}" data-category="{{item}}" bindtap="category">{{item}}</button>
+    <view class="feed-swipe">
+    <view class="tab-swipe" bindtouchstart="swipeStart" bindtouchend="swipeEnd" bindtouchcancel="swipeCancel">
+    <view wx:if="{{feedMode === 'people'}}" class="browse-tabs"><view class="browse-segment"><button class="browse-tab active" aria-pressed="{{true}}">附近 Cos</button><button class="browse-tab" aria-pressed="{{false}}" bindtap="switchToPosts">附近动态</button></view></view>
+    <view wx:if="{{feedMode === 'posts'}}" class="browse-tabs"><view class="browse-segment"><button class="browse-tab" aria-pressed="{{false}}" bindtap="switchToPeople">附近 Cos</button><button class="browse-tab active" aria-pressed="{{true}}">附近动态</button></view></view>
     </view>
-    <view wx:if="{{feedMode === 'people'}}" class="own-profile-pinned" bindtap="openOwnSettings" aria-role="button" aria-label="我的资料与地图设置">
-      <view class="person-avatar"><avatar-head src="{{ownProfile.avatarUrl || '/static/avatars/' + (ownProfile.avatarKey || 'mika') + '.png'}}" full-body="{{!!ownProfile.avatarFrameUrls.length}}" /></view>
-      <view class="person-copy">
-        <view class="person-name">{{ownProfile.nickname || '我的资料'}}<text class="friend-chip">你</text></view>
-        <view class="person-shout">{{ownPresence ? (ownPresence.shout || '在附近逛逛，欢迎来认识我') : '设置形象、位置和附近喊话'}}</view>
-        <view class="person-place">{{ownPresence ? ownPresence.place : '当前未在地图上出现'}}</view>
-      </view>
-      <t-icon name="chevron-right" size="18px" color="#62625a" />
+    <view class="feed-area">
+    <view wx:if="{{feedMode === 'posts'}}" class="categories {{headerCollapsed ? 'collapsed-header' : ''}}">
+      <scroll-view class="category-scroll" scroll-x enhanced show-scrollbar="{{false}}"><view class="category-track">
+      <button wx:for="{{categories}}" wx:key="*this" class="category {{activeCategory === item ? 'active' : ''}}" data-category="{{item}}" aria-pressed="{{activeCategory === item}}" bindtap="category">{{item}}</button>
+      </view></scroll-view>
     </view>
-    <scroll-view class="content-scroll" scroll-y="{{!dragging}}" enhanced show-scrollbar="{{false}}" scroll-top="{{scrollTop}}" scroll-into-view="{{scrollIntoView}}" bindscroll="scrolled" bindscrolltolower="loadMore">
-      <view wx:if="{{demoMode}}" class="demo-note">演示数据 · 只保存在本机</view>
+    <scroll-view class="content-scroll {{feedMode === 'posts' ? 'card-list-surface' : ''}}" scroll-y="{{!dragging}}" enhanced show-scrollbar="{{false}}" scroll-top="{{scrollTop}}" scroll-into-view="{{scrollIntoView}}" bindscroll="scrolled" bindscrolltolower="loadMore" bindtouchstart="categorySwipeStart" bindtouchend="categorySwipeEnd" bindtouchcancel="categorySwipeCancel">
+      <view wx:if="{{demoMode}}" class="demo-note">演示数据 · 配图为生成示意图</view>
       <view wx:if="{{dataError}}" class="empty"><text>{{dataError}}</text><button class="reset-filters" bindtap="reload">重试</button></view>
       <view wx:if="{{feedMode === 'people' && cosplayers.length}}" class="items person-items">
         <view wx:for="{{cosplayers}}" wx:key="id" wx:if="{{!item.isMine}}" class="person-row {{selectedId === item.id ? 'selected' : ''}}" data-id="{{item.id}}" bindtap="selectPerson" aria-role="button" aria-label="查看{{item.avatar.nickname}}的主页">
@@ -63,24 +94,21 @@
           <t-icon name="chevron-right" size="18px" color="#9a9a96" />
         </view>
       </view>
-      <view wx:if="{{feedMode === 'posts' && items.length}}" class="items">
-        <view wx:for="{{items}}" wx:key="id" id="point-{{item.id}}" class="item {{selectedId === item.id ? 'selected' : ''}}" data-id="{{item.id}}" bindtap="selectItem" aria-role="button" aria-label="查看{{item.title}}">
-          <view class="item-top"><text class="item-category">{{item.category}}</text><text class="item-place">{{item.place}}</text></view>
-          <view class="item-title">{{item.title}}</view>
-          <view class="item-text">{{item.text}}</view>
-          <view class="item-foot"><text>{{item.author.nickname || '地图朋友'}}</text><text>{{item.likes || 0}} 赞 · {{item.commentCount || 0}} 评论</text></view>
-        </view>
+      <view wx:if="{{feedMode === 'posts' && items.length}}" class="items post-grid">
+        <view class="feed-column" wx:for="{{[0, 1]}}" wx:for-item="column" wx:key="*this"><block wx:for="{{items}}" wx:key="id"><template wx:if="{{index % 2 === column}}" is="post-card" data="{{item: item, selectedId: selectedId, postBusy: postBusy, failedCovers: failedCovers, coverRatios: coverRatios}}" /></block></view>
       </view>
       <view wx:if="{{feedMode === 'people' && !cosplayers.length && !loading && !dataError}}" class="empty"><view>附近还没有正在地图上的同好</view><text>开启地图出现，或留一句喊话，让同城 Coser 找到你。</text><button class="reset-filters" bindtap="openPresenceSettings">开启地图出现</button></view>
       <view wx:if="{{feedMode === 'posts' && !items.length && !loading && !dataError}}" class="empty"><view>这里还没有动态</view><text>换个关键词、地图区域，或发布第一条动态。</text><button class="reset-filters" bindtap="resetFilters">清除筛选</button></view>
       <view wx:if="{{loading}}" class="demo-note">正在加载…</view><button wx:if="{{feedMode === 'posts' && cursor && !loading}}" class="reset-filters" bindtap="loadMore">加载更多</button>
     </scroll-view>
     </view>
+    </view>
+    </view>
     <view wx:if="{{viewMode === 'detail' && selectedItem}}" class="detail-content">
       <view class="detail-toolbar"><button class="back-to-browse" bindtap="returnToBrowse"><t-icon name="chevron-left" size="18px" /><text>返回浏览</text></button></view>
       <scroll-view class="detail-scroll" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="detail-{{selectedId}}">
         <view class="detail-body" id="detail-{{selectedId}}">
-          <content-detail item="{{selectedItem}}" bindchanged="detailChanged" bindremoved="detailRemoved" />
+          <content-detail item="{{selectedItem}}" bindchanged="detailChanged" bindremoved="detailRemoved" bindstopselect="selectFootprintStop" />
         </view>
       </scroll-view>
     </view>
@@ -97,4 +125,37 @@
       </view></scroll-view>
     </view>
   </view>
+  <view wx:if="{{shoutOpen}}" class="shout-overlay" style="padding-bottom: {{(shoutKeyboardHeight > bottomBarHeight ? shoutKeyboardHeight : bottomBarHeight) + 10}}px;" bindtap="closeShout">
+    <view wx:if="{{shoutAvatarTarget}}" class="shout-avatar-target" style="left: {{shoutAvatarTarget.x}}px; top: {{shoutAvatarTarget.y}}px; width: {{shoutAvatarTarget.width}}px; height: {{shoutAvatarTarget.height}}px;" catchtap="tapShoutAvatar" aria-role="button" aria-label="给自己的形象一颗爱心" />
+    <view class="shout-composer" catchtap="noopTap">
+      <view class="shout-head"><view class="shout-heading"><text class="shout-title">留一句话给附近的同好</text><button class="shout-audience" catchtap="chooseShoutVisibility" disabled="{{presenceBusy || shoutBusy}}" aria-label="修改地图角色可见范围">{{shoutPublic ? '附近同好可见' : '仅自己可见'}} <text aria-hidden="true">⌄</text></button></view><button class="shout-close" bindtap="closeShout" aria-label="关闭">×</button></view>
+      <view class="shout-row"><input class="shout-draft" value="{{shoutText}}" bindinput="shoutInput" maxlength="{{shoutLimit}}" placeholder="今天出的是哪个角色？" confirm-type="send" bindconfirm="publishShout" adjust-position="{{false}}" bindkeyboardheightchange="shoutKeyboardChanged" disabled="{{shoutBusy}}" /><button class="shout-send" bindtap="publishShout" loading="{{shoutBusy}}" disabled="{{shoutBusy}}">发送</button></view>
+      <view class="shout-quick"><button data-text="今天出角色了，想认识同好！" catchtap="quickShout" disabled="{{shoutBusy}}">今天出角色了</button><button data-text="想找摄影搭子，一起拍 Cos 吗？" catchtap="quickShout" disabled="{{shoutBusy}}">找摄影搭子</button><button data-text="周边交换，欢迎来打招呼～" catchtap="quickShout" disabled="{{shoutBusy}}">交换周边</button></view>
+      <scroll-view class="shout-emoji-scroll" scroll-x enhanced show-scrollbar="{{false}}">
+        <view class="shout-emoji-row">
+          <button wx:for="{{shoutEmojis}}" wx:key="value" class="shout-emoji" data-text="{{item.value}}" catchtap="quickEmoji" disabled="{{shoutBusy}}" aria-label="在地图上播放{{item.label}}">{{item.value}}</button>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
 </view>
+
+<template name="post-card">
+        <view id="point-{{item.id}}" class="post-card {{item.kind !== 'footprint' && (!item.images.length || failedCovers[item.id]) ? 'post-text-card' : ''}} {{selectedId === item.id ? 'selected' : ''}}">
+          <view class="post-preview" catchtap="selectItem" data-id="{{item.id}}" aria-role="button" aria-label="查看{{item.title}}详情">
+            <view wx:if="{{item.kind === 'footprint' && item.track}}" class="post-media post-track" style="padding-top: 100%;">
+              <map class="post-track-map" latitude="{{item.track.points[0].latitude}}" longitude="{{item.track.points[0].longitude}}" markers="{{item.track.markers}}" polyline="{{item.track.polyline}}" include-points="{{item.track.points}}" enable-scroll="{{false}}" enable-zoom="{{false}}" enable-rotate="{{false}}" show-compass="{{false}}" enable-overlooking="{{false}}" />
+              <view class="post-track-hit" catchtap="selectItem" data-id="{{item.id}}" aria-hidden="true" />
+              <text class="post-badge">足迹</text>
+              <text wx:if="{{item.place}}" class="post-place">{{item.place}}</text>
+            </view>
+            <view wx:if="{{item.kind !== 'footprint' && item.images.length && !failedCovers[item.id]}}" class="post-media" style="padding-top: {{coverRatios[item.id] || 75}}%;"><image class="post-cover" binderror="coverFailed" bindload="coverLoaded" src="{{item.images[0]}}" mode="aspectFill" /><text wx:if="{{item.place}}" class="post-place">{{item.place}}</text></view>
+            <view wx:if="{{item.kind !== 'footprint' && (!item.images.length || failedCovers[item.id])}}" class="post-text-head"><text class="post-category">{{item.category}}</text><text class="post-text-place">{{item.place}}</text></view>
+            <view wx:if="{{item.kind !== 'footprint' && (!item.images.length || failedCovers[item.id])}}" class="post-excerpt">{{item.text}}</view>
+          </view>
+          <view class="post-info-bar" catchtap="focusPost" data-id="{{item.id}}" aria-role="button" aria-label="在地图上定位{{item.title}}">
+            <view class="post-title">{{item.title}}</view>
+            <view class="post-meta"><image class="post-avatar" src="{{item.authorAvatar || '/static/avatars/mika.png'}}" mode="aspectFill" /><text class="post-author">{{item.author.nickname || '地图朋友'}}</text><view class="post-actions"><button class="post-action" data-id="{{item.id}}" data-action="like.set" catchtap="postAction" disabled="{{postBusy}}">{{item.liked ? '♥' : '♡'}} {{item.likes || 0}}</button><button class="post-action" data-id="{{item.id}}" data-action="favorite.set" catchtap="postAction" disabled="{{postBusy}}" aria-label="收藏">{{item.saved ? '★' : '☆'}}</button></view></view>
+          </view>
+        </view>
+</template>

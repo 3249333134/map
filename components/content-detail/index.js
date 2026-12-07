@@ -1,13 +1,71 @@
 const api = require('../../utils/api')
+const EARTH_RADIUS = 6371000
+
+function distanceMeters(from, to) {
+  const rad = value => value * Math.PI / 180
+  const dLat = rad(to.latitude - from.latitude)
+  const dLon = rad(to.longitude - from.longitude)
+  const h = Math.pow(Math.sin(dLat / 2), 2) + Math.cos(rad(from.latitude)) * Math.cos(rad(to.latitude)) * Math.pow(Math.sin(dLon / 2), 2)
+  return 2 * EARTH_RADIUS * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+function formatDistance(meters) {
+  return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`
+}
+
 Component({
   properties: { item: Object },
-  data: { comments: [], cursor: null, busy: false, comment: '', commentError: '', commentsLoading: false },
-  observers: { 'item.id,item.status': function(id) { if (id) { this.commentRequest = null; this.setData({ comments: [], cursor: null, comment: '', commentError: '' }); if (!api.config.demoMode && this.data.item.status === 'published') this.loadComments() } } },
+  data: { comments: [], cursor: null, busy: false, comment: '', commentError: '', commentsLoading: false, footprint: null, activeStopIndex: -1, activeStop: null },
+  observers: {
+    'item.id,item.status': function(id) { if (id) { this.commentRequest = null; this.setData({ comments: [], cursor: null, comment: '', commentError: '' }); if (!api.config.demoMode && this.data.item.status === 'published') this.loadComments() } this.buildFootprint() },
+    'item.kind,item.checkpoints,item.track': function() { this.buildFootprint() }
+  },
   lifetimes: { detached() { this.disposed = true } },
   methods: {
+    buildFootprint() {
+      const item = this.data.item
+      if (!item || item.kind !== 'footprint') { if (this.data.footprint) this.setData({ footprint: null, activeStopIndex: -1, activeStop: null }); return }
+      const source = Array.isArray(item.checkpoints) && item.checkpoints.length
+        ? item.checkpoints
+        : [{ name: item.place, latitude: item.latitude, longitude: item.longitude }]
+      const points = source.filter(point => Number.isFinite(point.latitude) && Number.isFinite(point.longitude))
+      if (!points.length) { this.setData({ footprint: null, activeStopIndex: -1, activeStop: null }); return }
+      let cumulative = 0
+      const snapped = Array.isArray(item.track?.points) && item.track.points.length === points.length ? item.track.points : null
+      const coordinates = points.map((point, index) => snapped ? snapped[index] : point)
+      const stops = points.map((point, index) => {
+        if (index) cumulative += distanceMeters(coordinates[index - 1], coordinates[index])
+        return {
+          name: point.name || item.place,
+          latitude: coordinates[index].latitude,
+          longitude: coordinates[index].longitude,
+          text: point.text || '',
+          image: point.image || '',
+          distanceText: formatDistance(cumulative)
+        }
+      })
+      const changed = this.footprintItemId !== item.id
+      this.footprintItemId = item.id
+      const activeStopIndex = changed ? -1 : Math.min(this.data.activeStopIndex, stops.length - 1)
+      this.setData({
+        footprint: { stops, distanceText: formatDistance(cumulative) },
+        activeStopIndex,
+        activeStop: activeStopIndex >= 0 ? stops[activeStopIndex] : null
+      })
+    },
+    tapStop(event) { this.selectStop(Number(event.currentTarget.dataset.index)) },
+    selectStop(index) {
+      const stops = this.data.footprint?.stops || []
+      const target = index >= 0 ? stops[index] : null
+      if (index >= 0 && !target) return
+      this.setData({ activeStopIndex: target ? index : -1, activeStop: target || null })
+      this.triggerEvent('stopselect', { index: target ? index : -1, stop: target || null })
+    },
+    backToOverview() { this.selectStop(-1) },
+    previewStop(event) { const url = event.currentTarget.dataset.url; if (url) wx.previewImage({ current: url, urls: [url] }) },
     input(event) { this.commentRequest = null; this.setData({ comment: event.detail.value }) },
     preview(event) { wx.previewImage({ current: event.currentTarget.dataset.url, urls: this.data.item.images }) },
-    republish() { const item = this.data.item; wx.setStorageSync('map-social-text-draft-v1', { kind: item.kind, title: item.title, text: item.text, category: item.category, location: { latitude: item.latitude, longitude: item.longitude, place: item.place }, requestId: api.requestId() }); wx.navigateTo({ url: '/pages/publish/index' }) },
+    republish() { const item = this.data.item; wx.setStorageSync('map-social-text-draft-v1', { kind: item.kind, title: item.title, text: item.text, category: item.category, location: { latitude: item.latitude, longitude: item.longitude, place: item.place }, checkpoints: item.checkpoints || [], requestId: api.requestId() }); wx.navigateTo({ url: '/pages/publish/index' }) },
     async loadComments(event) {
       const more = event?.currentTarget?.dataset?.more
       const id = this.data.item.id

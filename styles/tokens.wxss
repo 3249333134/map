@@ -1,0 +1,14 @@
+page {
+  --ui-ink: #202020;
+  --ui-muted: #62625c;
+  --ui-bg: #f6f6f4;
+  --ui-surface: #ffffff;
+  --ui-field: #f3f3f0;
+  --ui-line: #e7e7e2;
+  --ui-accent-bg: #edf2e6;
+  --ui-accent-ink: #45563a;
+  --ui-space: 8px;
+  --ui-section: 16px;
+  --ui-radius: 16px;
+  --ui-control-radius: 12px;
+}

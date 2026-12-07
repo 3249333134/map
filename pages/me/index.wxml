@@ -23,7 +23,7 @@
       </block>
       <block wx:else>
         <view wx:for="{{items}}" wx:key="id" class="record-card" bindtap="open" data-id="{{item.id}}" aria-role="button">
-          <view class="record-top"><text class="record-kind">{{item.kind === 'activity' ? '活动' : '动态'}}</text><text class="record-status">{{item.statusText}}{{item.cancelled ? ' · 已取消' : ''}}</text></view>
+          <view class="record-top"><text class="record-kind">{{item.kind === 'activity' ? '活动' : item.kind === 'footprint' ? '足迹' : '动态'}}</text><text class="record-status">{{item.statusText}}{{item.cancelled ? ' · 已取消' : ''}}</text></view>
           <view class="row-title">{{item.title}}</view>
           <view class="muted">{{item.place}}</view>
         </view>

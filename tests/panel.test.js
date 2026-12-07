@@ -1,11 +1,11 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { stops, clamp, snap, isCollapsed, LAYOUT } = require('../utils/panel')
-test('收起高度紧凑固定，展开比例与拖动边界正确', () => {
-  assert.deepEqual(stops(800), [84, 440])
-  assert.deepEqual(stops(600), [84, 330])
-  assert.equal(clamp(20, 84, 440), 84)
-  assert.equal(clamp(900, 84, 440), 440)
+test('地图、普通列表、四分之三内容使用三个独立档位', () => {
+  assert.deepEqual(stops(800), [84, 440, 600])
+  assert.deepEqual(stops(600), [84, 330, 450])
+  assert.equal(clamp(20, 84, 600), 84)
+  assert.equal(clamp(900, 84, 600), 600)
 })
 test('显隐采用双阈值，轻微往返不让标题跳动', () => {
   assert.equal(isCollapsed(85, 84, true, true), true)
@@ -18,7 +18,7 @@ test('显隐采用双阈值，轻微往返不让标题跳动', () => {
 test('松手吸附最近档位，快速滑动向对应方向切换', () => {
   const targets = stops(800)
   assert.equal(snap(380, 0, targets), 440)
-  assert.equal(snap(440, 0.6, targets), 440)
+  assert.equal(snap(440, 0.6, targets), 600)
   assert.equal(snap(430, -0.6, targets), 84)
   assert.equal(snap(84, -1, targets), 84)
 })
@@ -28,4 +28,14 @@ test('慢速短拖也切换相邻档，轻触抖动不切换', () => {
   assert.equal(snap(400, 0, targets, 440), 84)
   assert.equal(snap(94, 0, targets, 84), 84)
   assert.equal(snap(84, 0, targets, 84), 84)
+})
+
+test('大列表下拖回普通档，快速反向不会越界或停在空白高度', () => {
+  const targets = stops(800)
+  assert.equal(snap(500, 0, targets, 600), 440)
+  assert.equal(snap(480, 0, targets, 440), 600)
+  assert.equal(snap(510, -0.8, targets, 600), 440)
+  assert.equal(snap(460, 0.8, targets, 440), 600)
+  assert.equal(snap(600, 0.8, targets, 600), 600)
+  assert.deepEqual(stops(300), [84, 165, 225])
 })

@@ -37,7 +37,8 @@ function createService({ repo, moderation, files, admins = [], now = Date.now, r
   }
   async function listContents(input, uid) {
     const limit = 20
-    const filter = { status: 'published', kind: input.kind === 'activity' ? 'activity' : 'post' }
+    const kind = input.kind === 'activity' ? 'activity' : input.kind === 'footprint' ? 'footprint' : 'post'
+    const filter = { status: 'published', kind: kind === 'post' ? { $in: ['post', 'footprint'] } : kind }
     if (input.category && input.category !== '全部') filter.category = text(input.category, 10)
     if (input.query) filter.search = text(input.query, 60)
     if (input.center) {
@@ -131,7 +132,7 @@ function createService({ repo, moderation, files, admins = [], now = Date.now, r
     if (previous) return { id, status: previous.status }
     const values = contentInput(input, now())
     const createdAt = now()
-    const row = { ...values, ownerId: uid, location: repo.point(values.longitude, values.latitude), searchText: `${values.title} ${values.text} ${values.place}`, status: 'pending', textApproved: false, moderationError: '', likes: 0, commentCount: 0, joinedCount: 0, cancelled: false, noticesDone: false, createdAt }
+    const row = { ...values, ownerId: uid, location: repo.point(values.longitude, values.latitude), searchText: `${values.title} ${values.text} ${values.place} ${(values.checkpoints || []).map(point => point.name).join(' ')}`, status: 'pending', textApproved: false, moderationError: '', likes: 0, commentCount: 0, joinedCount: 0, cancelled: false, noticesDone: false, createdAt }
     await repo.transaction(async tx => {
       if (await tx.get('contents', id)) return
       const day = idFor('publish-limit', uid, Math.floor(createdAt / 86400000))
@@ -340,7 +341,7 @@ function createService({ repo, moderation, files, admins = [], now = Date.now, r
         const rows = (await Promise.all(links.map(link => repo.get('contents', link.targetId)))).filter(row => row?.status === 'published')
         return { items: await hydrate(rows, actor), cursor: pageResult(links, 20).cursor }
       }
-      const rows = await repo.find('contents', { ownerId: actor, kind: kind === 'activities' ? 'activity' : 'post', status: { $in: ['pending', 'review_error', 'review', 'rejected', 'published'] } }, { cursor: input.cursor, limit: 20 })
+      const rows = await repo.find('contents', { ownerId: actor, kind: kind === 'activities' ? 'activity' : { $in: ['post', 'footprint'] }, status: { $in: ['pending', 'review_error', 'review', 'rejected', 'published'] } }, { cursor: input.cursor, limit: 20 })
       return { items: await hydrate(rows, actor), cursor: pageResult(rows, 20).cursor }
     }
     if (action === 'notifications.list') {
